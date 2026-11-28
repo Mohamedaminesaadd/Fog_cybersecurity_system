@@ -1,0 +1,367 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta, timezone
+from ipaddress import IPv4Address, IPv6Address
+
+import pytest
+from pydantic import ValidationError
+
+from fog_agent.models import (
+    Alert,
+    AlertCategory,
+    EventSource,
+    NodeInfo,
+    NodeStatus,
+    PeerNode,
+    SecurityEvent,
+    Severity,
+    TallyOutcome,
+    Vote,
+    VoteDecision,
+    VoteTally,
+    compute_alert_id,
+    compute_event_id,
+    stable_hash,
+)
+from fog_agent.models.alerts import MAX_EVENT_REFERENCES, MAX_EVIDENCE_BYTES
+from tests.factories import SYNTHETIC_SURICATA_ALERT, T0, make_alert, make_event, make_vote
+
+HEX_A = "a" * 64
+
+# --- Shared helpers -------------------------------------------------------------
+
+
+def test_severity_rank_follows_declaration_order():
+    assert [s.rank for s in Severity] == [0, 1, 2, 3, 4]
+    assert Severity.CRITICAL.rank > Severity.HIGH.rank > Severity.MEDIUM.rank
+
+
+def test_stable_hash_is_not_fooled_by_concatenation():
+    assert stable_hash("ab", "c") != stable_hash("a", "bc")
+
+
+def test_stable_hash_ignores_dict_key_order():
+    assert stable_hash({"a": 1, "b": 2}) == stable_hash({"b": 2, "a": 1})
+
+
+# --- SecurityEvent --------------------------------------------------------------
+
+
+def test_event_id_is_derived_from_node_source_and_raw_content():
+    event = make_event()
+
+    assert len(event.event_id) == 64
+    assert event.event_id == compute_event_id("FOG-01", EventSource.SURICATA, SYNTHETIC_SURICATA_ALERT)
+
+
+def test_event_id_is_stable_across_rereads_regardless_of_key_order():
+    reordered = dict(reversed(list(SYNTHETIC_SURICATA_ALERT.items())))
+
+    assert make_event(raw_event=reordered).event_id == make_event().event_id
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"node_id": "FOG-02"},
+        {"source": "zeek", "event_type": "zeek.notice"},
+        {"raw_event": {**SYNTHETIC_SURICATA_ALERT, "flow_id": 2222222222222222}},
+    ],
+)
+def test_event_id_changes_with_node_source_or_content(change):
+    assert make_event(**change).event_id != make_event().event_id
+
+
+def test_explicit_valid_event_id_is_kept():
+    assert make_event(event_id=HEX_A).event_id == HEX_A
+
+
+@pytest.mark.parametrize("bad_id", ["abc", "A" * 64, "g" * 64])
+def test_malformed_event_id_is_rejected(bad_id):
+    with pytest.raises(ValidationError, match="event_id"):
+        make_event(event_id=bad_id)
+
+
+def test_naive_timestamp_is_rejected():
+    with pytest.raises(ValidationError, match="timestamp"):
+        make_event(timestamp=datetime(2026, 11, 28, 14, 5))
+
+
+def test_timestamp_is_normalised_to_utc():
+    plus_one = timezone(timedelta(hours=1))
+    event = make_event(timestamp=datetime(2026, 11, 28, 15, 5, tzinfo=plus_one))
+
+    assert event.timestamp == T0
+    assert event.timestamp.utcoffset() == timedelta(0)
+
+
+@pytest.mark.parametrize("text", ["2026-11-28T15:05:00+01:00", "2026-11-28T14:05:00Z"])
+def test_timestamp_accepts_iso_strings_with_offset(text):
+    assert make_event(timestamp=text).timestamp == T0
+
+
+def test_ipv4_and_ipv6_addresses_are_parsed():
+    event = make_event(source_ip="2001:db8::10", destination_ip="10.8.0.1")
+
+    assert event.source_ip == IPv6Address("2001:db8::10")
+    assert event.destination_ip == IPv4Address("10.8.0.1")
+
+
+def test_network_fields_are_optional():
+    event = make_event(source_ip=None, destination_ip=None, source_port=None, destination_port=None, protocol=None)
+
+    assert event.source_ip is None and event.protocol is None
+
+
+@pytest.mark.parametrize(
+    "field_value",
+    [
+        {"source_ip": "999.1.1.1"},
+        {"destination_ip": "not-an-ip"},
+        {"source_port": -1},
+        {"destination_port": 65536},
+    ],
+)
+def test_invalid_addresses_and_ports_are_rejected(field_value):
+    with pytest.raises(ValidationError):
+        make_event(**field_value)
+
+
+def test_protocol_is_normalised_to_lower_case():
+    assert make_event(protocol=" TCP ").protocol == "tcp"
+
+
+def test_protocol_with_unsafe_characters_is_rejected():
+    with pytest.raises(ValidationError, match="protocol"):
+        make_event(protocol="tcp; drop")
+
+
+@pytest.mark.parametrize("event_type", ["Suricata.Alert", "suricata..alert", ".alert", "zeek conn", ""])
+def test_event_type_must_be_dotted_lower_case(event_type):
+    with pytest.raises(ValidationError, match="event_type"):
+        make_event(event_type=event_type)
+
+
+def test_unknown_source_is_rejected():
+    with pytest.raises(ValidationError, match="source"):
+        make_event(source="snort")
+
+
+def test_unknown_severity_is_rejected():
+    with pytest.raises(ValidationError, match="severity"):
+        make_event(severity="urgent")
+
+
+def test_raw_event_must_be_a_json_object():
+    with pytest.raises(ValidationError, match="raw_event"):
+        make_event(raw_event=["not", "an", "object"])
+
+
+def test_unknown_fields_are_rejected():
+    with pytest.raises(ValidationError, match="extra"):
+        make_event(unexpected="value")
+
+
+def test_missing_required_field_is_reported_not_crashing():
+    with pytest.raises(ValidationError, match="raw_event"):
+        SecurityEvent(
+            node_id="FOG-01",
+            timestamp=T0,
+            source="suricata",
+            event_type="suricata.alert",
+            severity="high",
+        )
+
+
+def test_event_is_immutable():
+    event = make_event()
+
+    with pytest.raises(ValidationError):
+        event.severity = Severity.LOW
+
+
+def test_event_json_round_trip_preserves_everything():
+    event = make_event()
+
+    restored = SecurityEvent.model_validate_json(event.model_dump_json())
+
+    assert restored == event
+    assert restored.raw_event == SYNTHETIC_SURICATA_ALERT
+
+
+# --- Alert ----------------------------------------------------------------------
+
+
+def test_alert_json_round_trip():
+    alert = make_alert()
+
+    restored = Alert.model_validate_json(alert.model_dump_json())
+
+    assert restored == alert
+    assert restored.category is AlertCategory.REPEATED_CONNECTIONS
+
+
+def test_compute_alert_id_is_deterministic_per_finding():
+    first = compute_alert_id("FOG-01", "repeated_connections", "203.0.113.10|2026-11-28T14:05")
+    again = compute_alert_id("FOG-01", "repeated_connections", "203.0.113.10|2026-11-28T14:05")
+    later = compute_alert_id("FOG-01", "repeated_connections", "203.0.113.10|2026-11-28T14:06")
+    other_node = compute_alert_id("FOG-02", "repeated_connections", "203.0.113.10|2026-11-28T14:05")
+
+    assert first == again
+    assert len({first, later, other_node}) == 3
+
+
+def test_alert_evidence_size_is_bounded():
+    # Canonical JSON of {"blob": "..."} adds 11 bytes around the string.
+    make_alert(evidence={"blob": "x" * (MAX_EVIDENCE_BYTES - 11)})
+
+    with pytest.raises(ValidationError, match="evidence"):
+        make_alert(evidence={"blob": "x" * (MAX_EVIDENCE_BYTES - 10)})
+
+
+def test_alert_evidence_must_be_json_compatible():
+    with pytest.raises(ValidationError, match="evidence"):
+        make_alert(evidence={"value": object()})
+
+
+def test_alert_event_references_are_bounded():
+    make_alert(event_ids=[HEX_A] * MAX_EVENT_REFERENCES)
+
+    with pytest.raises(ValidationError, match="event_ids"):
+        make_alert(event_ids=[HEX_A] * (MAX_EVENT_REFERENCES + 1))
+
+
+@pytest.mark.parametrize("title", ["", "x" * 201])
+def test_alert_title_length_is_bounded(title):
+    with pytest.raises(ValidationError, match="title"):
+        make_alert(title=title)
+
+
+def test_alert_description_length_is_bounded():
+    with pytest.raises(ValidationError, match="description"):
+        make_alert(description="x" * 2001)
+
+
+@pytest.mark.parametrize("rule_id", ["Bad Rule", "-leading-dash", "x" * 65])
+def test_alert_rule_id_must_be_a_safe_identifier(rule_id):
+    with pytest.raises(ValidationError, match="rule_id"):
+        make_alert(rule_id=rule_id)
+
+
+def test_alert_from_peer_with_unknown_field_is_rejected():
+    payload = make_alert().model_dump(mode="json") | {"injected": True}
+
+    with pytest.raises(ValidationError, match="extra"):
+        Alert.model_validate(payload)
+
+
+# --- Vote and VoteTally ---------------------------------------------------------
+
+
+def test_vote_defaults_and_round_trip():
+    vote = make_vote(reason="")
+
+    assert vote.revision == 0
+    assert vote.decision is VoteDecision.CONFIRM
+    assert Vote.model_validate_json(vote.model_dump_json()) == vote
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"decision": "maybe"},
+        {"revision": -1},
+        {"reason": "x" * 501},
+        {"alert_id": "not-a-digest"},
+        {"voter_node_id": "FOG 02"},
+        {"cast_at": datetime(2026, 11, 28, 14, 5)},
+    ],
+)
+def test_invalid_votes_are_rejected(change):
+    with pytest.raises(ValidationError):
+        make_vote(**change)
+
+
+def _tally(**overrides):
+    fields = {
+        "alert_id": HEX_A,
+        "outcome": "pending",
+        "confirm_count": 1,
+        "reject_count": 0,
+        "abstain_count": 1,
+        "eligible_voters": 3,
+        "quorum": 2,
+        "computed_at": T0,
+    }
+    return VoteTally(**(fields | overrides))
+
+
+def test_tally_counts_votes_received():
+    tally = _tally()
+
+    assert tally.votes_received == 2
+    assert tally.outcome is TallyOutcome.PENDING
+
+
+def test_tally_cannot_count_more_votes_than_voters():
+    with pytest.raises(ValidationError, match="eligible voters"):
+        _tally(confirm_count=3, abstain_count=1)
+
+
+def test_tally_quorum_cannot_exceed_voters():
+    with pytest.raises(ValidationError, match="quorum"):
+        _tally(quorum=4)
+
+
+@pytest.mark.parametrize("change", [{"eligible_voters": 0}, {"quorum": 0}, {"reject_count": -1}])
+def test_tally_counts_must_be_in_range(change):
+    with pytest.raises(ValidationError):
+        _tally(**change)
+
+
+# --- PeerNode and NodeInfo ------------------------------------------------------
+
+
+def test_peer_parse_ipv4():
+    peer = PeerNode.parse("FOG-02@10.8.0.3:8800")
+
+    assert peer == PeerNode(node_id="FOG-02", address="10.8.0.3", port=8800)
+    assert peer.base_url == "http://10.8.0.3:8800"
+
+
+def test_peer_parse_bracketed_ipv6_and_url_brackets():
+    peer = PeerNode.parse("FOG-05@[fd00::5]:8800")
+
+    assert peer.address == IPv6Address("fd00::5")
+    assert peer.base_url == "http://[fd00::5]:8800"
+
+
+@pytest.mark.parametrize(
+    "spec",
+    ["FOG-02", "FOG-02@", "FOG-02@10.8.0.3", "FOG-02@:8800", "FOG-02@fd00::3:8800", "FOG-02@10.8.0.3:x"],
+)
+def test_peer_parse_rejects_malformed_specs(spec):
+    with pytest.raises(ValueError):
+        PeerNode.parse(spec)
+
+
+def test_node_info_defaults_to_unknown_status():
+    info = NodeInfo(node_id="FOG-02", address="10.8.0.3", port=8800, is_self=False)
+
+    assert info.status is NodeStatus.UNKNOWN
+    assert info.last_seen is None
+    assert NodeInfo.model_validate_json(info.model_dump_json()) == info
+
+
+def test_node_info_last_seen_is_normalised_to_utc():
+    info = NodeInfo(
+        node_id="FOG-02",
+        address="10.8.0.3",
+        port=8800,
+        is_self=False,
+        status="online",
+        last_seen="2026-11-28T15:05:00+01:00",
+    )
+
+    assert info.last_seen == T0
+    assert info.last_seen.tzinfo == UTC
