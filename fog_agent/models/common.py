@@ -36,11 +36,12 @@ RuleId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_.-]{0,63}$"
 
 #: Transport/network protocol name as reported by Suricata or Zeek, normalised to
 #: lower case (``TCP`` -> ``tcp``). Kept as a free string because sensors report
-#: values beyond tcp/udp/icmp (``ipv6-icmp``, ``sctp``...).
+#: values beyond tcp/udp/icmp (``ipv6-icmp``, ``sctp``, Zeek's 17-character
+#: ``unknown_transport``...).
 Protocol = Annotated[
     str,
     BeforeValidator(_strip_lower),
-    StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,15}$"),
+    StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$"),
 ]
 
 #: TCP/UDP port. ICMP type/code values reported in port fields also fit this range.

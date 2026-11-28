@@ -17,6 +17,10 @@ from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt, 
 
 from fog_agent.models.common import HexDigest, NodeId, UtcDatetime
 
+#: Upper bound on ``Vote.revision``. Votes arrive from peers, and an unbounded
+#: integer would pass validation and then crash SQLite (INTEGER is 64-bit).
+MAX_VOTE_REVISION = 2**31 - 1
+
 
 class VoteDecision(StrEnum):
     """A node's assessment of an alert."""
@@ -45,7 +49,7 @@ class Vote(BaseModel):
     decision: VoteDecision
     reason: Annotated[str, Field(max_length=500)] = ""
     cast_at: UtcDatetime
-    revision: NonNegativeInt = 0
+    revision: Annotated[int, Field(ge=0, le=MAX_VOTE_REVISION)] = 0
 
 
 class TallyOutcome(StrEnum):

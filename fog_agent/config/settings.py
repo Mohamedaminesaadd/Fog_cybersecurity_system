@@ -135,7 +135,11 @@ def load_settings(env_file: str | Path | None = None) -> Settings:
     """Load settings from the environment, optionally layered over ``env_file``.
 
     Real environment variables take precedence over values in ``env_file``.
-    Raises ``pydantic.ValidationError`` with a per-field explanation if the
-    configuration is missing or invalid.
+    Raises ``FileNotFoundError`` if ``env_file`` is given but does not exist
+    (pydantic-settings would otherwise skip it silently and fall back to
+    whatever happens to be in the environment), and ``pydantic.ValidationError``
+    with a per-field explanation if the configuration is missing or invalid.
     """
+    if env_file is not None and not Path(env_file).is_file():
+        raise FileNotFoundError(f"configuration file not found: {env_file}")
     return Settings(_env_file=env_file)  # type: ignore[call-arg]

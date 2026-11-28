@@ -24,6 +24,7 @@ from fog_agent.models import (
     stable_hash,
 )
 from fog_agent.models.alerts import MAX_EVENT_REFERENCES, MAX_EVIDENCE_BYTES
+from fog_agent.models.votes import MAX_VOTE_REVISION
 from tests.factories import SYNTHETIC_SURICATA_ALERT, T0, make_alert, make_event, make_vote
 
 HEX_A = "a" * 64
@@ -134,6 +135,18 @@ def test_protocol_is_normalised_to_lower_case():
 def test_protocol_with_unsafe_characters_is_rejected():
     with pytest.raises(ValidationError, match="protocol"):
         make_event(protocol="tcp; drop")
+
+
+def test_protocol_accepts_zeek_unknown_transport():
+    # Standard Zeek conn.log value; 17 characters long.
+    event = make_event(source="zeek", event_type="zeek.conn", protocol="unknown_transport")
+
+    assert event.protocol == "unknown_transport"
+
+
+def test_protocol_length_is_bounded():
+    with pytest.raises(ValidationError, match="protocol"):
+        make_event(protocol="x" * 33)
 
 
 @pytest.mark.parametrize("event_type", ["Suricata.Alert", "suricata..alert", ".alert", "zeek conn", ""])
@@ -271,6 +284,8 @@ def test_vote_defaults_and_round_trip():
     [
         {"decision": "maybe"},
         {"revision": -1},
+        {"revision": MAX_VOTE_REVISION + 1},
+        {"revision": 10**30},
         {"reason": "x" * 501},
         {"alert_id": "not-a-digest"},
         {"voter_node_id": "FOG 02"},
@@ -280,6 +295,17 @@ def test_vote_defaults_and_round_trip():
 def test_invalid_votes_are_rejected(change):
     with pytest.raises(ValidationError):
         make_vote(**change)
+
+
+def test_vote_revision_fits_a_sqlite_integer():
+    import sqlite3
+
+    vote = make_vote(revision=MAX_VOTE_REVISION)
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE votes (revision INTEGER)")
+    db.execute("INSERT INTO votes VALUES (?)", (vote.revision,))
+
+    assert db.execute("SELECT revision FROM votes").fetchone() == (MAX_VOTE_REVISION,)
 
 
 def _tally(**overrides):

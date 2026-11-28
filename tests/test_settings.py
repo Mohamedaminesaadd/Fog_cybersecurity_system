@@ -104,6 +104,13 @@ def test_real_environment_overrides_env_file(clean_env, tmp_path):
     assert settings.node_id == "FOG-01"
 
 
+def test_missing_env_file_is_an_error_not_a_silent_fallback(settings_from_env, tmp_path):
+    settings_from_env()  # ambient variables that a silent fallback would pick up
+
+    with pytest.raises(FileNotFoundError, match="fog-2.env"):
+        load_settings(tmp_path / "fog-2.env")
+
+
 def test_settings_are_immutable(settings_from_env):
     settings = settings_from_env()
 
@@ -126,6 +133,9 @@ def test_required_fields_must_be_set(settings_from_env, missing):
         ("0.0.0.0", "wildcard"),
         ("::", "wildcard"),
         ("8.8.8.8", "public"),
+        # IPv4-mapped IPv6 form of a public address. Guards against differences in
+        # ipaddress.is_global between Python patch releases on the other nodes.
+        ("::ffff:8.8.8.8", "public"),
         ("224.0.0.1", "multicast"),
         ("not-an-ip", "node_ip"),
     ],

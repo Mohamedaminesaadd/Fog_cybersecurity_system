@@ -30,3 +30,6 @@ data/
 # Never commit sensor logs, even samples copied from a node
 *.log
 eve.json
+# ...except hand-written synthetic fixtures, which tests need in the repository
+!tests/fixtures/**/*.log
+!tests/fixtures/**/eve.json
