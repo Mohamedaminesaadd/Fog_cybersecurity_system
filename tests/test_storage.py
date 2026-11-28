@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import random
 import sqlite3
@@ -23,6 +24,7 @@ from fog_agent.storage import (
     DatabaseNodeMismatch,
     EventRepository,
     PeerAlertRepository,
+    RoundStoreResult,
     StorageError,
     StoreResult,
     VoteRepository,
@@ -30,7 +32,9 @@ from fog_agent.storage import (
     from_db_time,
     to_db_time,
 )
-from tests.factories import SYNTHETIC_SURICATA_ALERT, T0, make_alert, make_event, make_vote
+from fog_agent.storage.database import CORE_TABLES
+from fog_agent.voting import VotingConfig, tally_round
+from tests.factories import SYNTHETIC_SURICATA_ALERT, T0, make_alert, make_event, make_round, make_vote
 
 NODE = "FOG-01"
 PEER = "FOG-02"
@@ -93,9 +97,10 @@ async def test_initialisation_creates_schema_indexes_and_owner(db):
     tables = {name for kind, name in rows if kind == "table"}
     indexes = {name for kind, name in rows if kind == "index" and not name.startswith("sqlite_")}
 
-    assert tables == {"meta", "events", "alerts", "peer_alerts", "votes"}
-    assert {"idx_events_timestamp", "idx_events_source_ip", "idx_alerts_created", "idx_peer_alerts_origin"} <= indexes
-    assert await db.schema_version() == SCHEMA_VERSION == 1
+    assert tables == {"meta", "events", "alerts", "peer_alerts", "vote_rounds", "votes", "vote_conflicts"}
+    assert {"idx_events_timestamp", "idx_events_source_ip", "idx_alerts_created", "idx_peer_alerts_origin",
+            "idx_vote_rounds_state", "idx_votes_alert"} <= indexes
+    assert await db.schema_version() == SCHEMA_VERSION == 2
     assert await scalar(db, "SELECT value FROM meta WHERE key = 'node_id'") == NODE
     assert await scalar(db, "PRAGMA journal_mode") == "wal"
     assert await db.quick_check()
@@ -399,44 +404,234 @@ async def test_peer_alert_query(peer_alerts):
     assert [r.received_from for r in recent] == [PEER, "FOG-03"]
 
 
-# --- Votes --------------------------------------------------------------------------
+# --- Voting rounds and votes -----------------------------------------------------------
+
+
+def closing_decision(round_, votes, conflicted):
+    """Close a round with the voting engine's own rule (as FOG-01, which raised the alert)."""
+    return tally_round(round_, votes, eligible=("FOG-02", "FOG-03"), config=VotingConfig(), computed_by=NODE,
+                       now=round_.closes_at, conflicted=conflicted, closing=True)
 
 
 async def test_vote_round_trip(votes):
     vote = make_vote()
 
-    assert await votes.record(vote) is VoteStoreResult.INSERTED
-    assert await votes.get(vote.alert_id, vote.voter_node_id) == vote
+    assert await votes.record(vote, received_from=PEER) is VoteStoreResult.INSERTED
+    assert await votes.get(vote.vote_id) == vote
+    assert await votes.vote_of(vote.round_id, PEER) == vote
+    assert await scalar(votes._db, "SELECT received_from FROM votes") == PEER
 
 
-async def test_vote_revision_rules(votes, caplog):
-    first = make_vote(decision="abstain", revision=0)
-    await votes.record(first)
+async def test_redelivered_vote_is_a_duplicate(votes):
+    vote = make_vote()
+    await votes.record(vote, received_from=PEER)
 
-    assert await votes.record(first) is VoteStoreResult.DUPLICATE
-    assert await votes.record(make_vote(decision="confirm", revision=1)) is VoteStoreResult.UPDATED
-    assert await votes.record(make_vote(decision="reject", revision=0)) is VoteStoreResult.STALE
-    assert await votes.record(make_vote(decision="reject", revision=1)) is VoteStoreResult.CONFLICT
+    assert await votes.record(vote, received_from=PEER) is VoteStoreResult.DUPLICATE
+    assert await votes.count() == 1
 
-    current = await votes.get(first.alert_id, first.voter_node_id)
-    assert (current.decision.value, current.revision) == ("confirm", 1)
+
+async def test_a_second_vote_in_the_same_round_is_refused_and_kept_as_evidence(votes, caplog):
+    first = make_vote(decision="confirm")
+    await votes.record(first, received_from=PEER)
+
+    second = make_vote(decision="reject")
+    third = make_vote(decision="abstain")
+    assert await votes.record(second, received_from=PEER) is VoteStoreResult.CONFLICT
+    assert await votes.record(third, received_from=PEER) is VoteStoreResult.CONFLICT
+
+    assert await votes.vote_of(first.round_id, PEER) == first  # the first vote stands
+    assert await votes.conflicted_voters(first.round_id) == {PEER}
+    assert await votes.conflicting_votes(first.round_id) == [second]  # bounded: one per node and round
     assert any(r.__dict__.get("event") == "storage.vote_conflict" for r in caplog.records)
 
 
-async def test_votes_for_an_alert_are_listed_per_voter(votes):
-    for voter in ("FOG-03", "FOG-01", "FOG-02"):
-        await votes.record(make_vote(voter_node_id=voter))
-    await votes.record(make_vote(alert_id="c" * 64, voter_node_id="FOG-02"))
-
-    assert [v.voter_node_id for v in await votes.for_alert(make_vote().alert_id)] == ["FOG-01", "FOG-02", "FOG-03"]
-    assert await votes.count() == 4
+async def test_a_node_votes_once_per_round_but_again_in_a_later_round(votes):
+    assert await votes.record(make_vote(round=1), received_from=PEER) is VoteStoreResult.INSERTED
+    assert await votes.record(make_vote(round=2, decision="abstain"), received_from=PEER) is VoteStoreResult.INSERTED
+    assert [v.round for v in await votes.for_alert(make_vote().alert_id)] == [1, 2]
 
 
-async def test_vote_may_arrive_before_its_alert(votes, alerts, peer_alerts):
+async def test_vote_may_arrive_before_its_round_and_its_alert(votes, alerts, peer_alerts):
     vote = make_vote(alert_id="d" * 64)
 
-    assert await votes.record(vote) is VoteStoreResult.INSERTED
+    assert await votes.record(vote, received_from=PEER) is VoteStoreResult.INSERTED
+    assert await votes.get_round(vote.round_id) is None
     assert await alerts.get(vote.alert_id) is None and await peer_alerts.get(vote.alert_id) is None
+
+
+async def test_late_votes_are_refused(votes):
+    round_ = make_round()  # open from T0 to T0 + 5 min
+    await votes.add_round(round_, received_from=NODE)
+
+    after_deadline = make_vote(timestamp=round_.closes_at + timedelta(microseconds=1))
+    at_deadline = make_vote(voter_node_id="FOG-03", timestamp=round_.closes_at)
+    assert await votes.record(after_deadline, received_from=PEER) is VoteStoreResult.LATE
+    assert await votes.record(at_deadline, received_from="FOG-03") is VoteStoreResult.INSERTED
+
+    await votes.close_round(round_.round_id, closing_decision)
+    assert await votes.record(make_vote(), received_from=PEER) is VoteStoreResult.LATE  # round closed
+    assert [v.voter_node_id for v in await votes.for_round(round_.round_id)] == ["FOG-03"]
+
+
+async def test_round_round_trip_and_duplicate(votes):
+    round_ = make_round()
+
+    assert await votes.add_round(round_, received_from=NODE) is RoundStoreResult.INSERTED
+    assert await votes.add_round(round_, received_from=NODE) is RoundStoreResult.DUPLICATE
+    stored = await votes.get_round(round_.round_id)
+    assert (stored.round, stored.received_from, stored.is_open, stored.result) == (round_, NODE, True, None)
+    assert await votes.count_rounds() == 1
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 1, 0), (1, 2, 0), (1, 0, 2)])
+async def test_concurrent_announcements_of_a_round_merge_the_same_way_in_any_order(tmp_path, order):
+    announcements = [
+        make_round(initiator_node_id="FOG-01", closes_at=T0 + timedelta(minutes=5)),
+        make_round(initiator_node_id="FOG-03", closes_at=T0 + timedelta(minutes=4)),
+        make_round(initiator_node_id="FOG-02", closes_at=T0 + timedelta(minutes=4)),
+    ]
+    async with await Database.open(tmp_path / "fog.db", NODE) as database:
+        repository = VoteRepository(database)
+        for index in order:
+            await repository.add_round(announcements[index], received_from=announcements[index].initiator_node_id)
+        stored = await repository.get_round(announcements[0].round_id)
+
+    # Earliest deadline wins, then the smaller initiator ID: whatever the arrival order.
+    assert stored.round == announcements[2]
+
+
+async def test_merge_results_are_reported(votes):
+    later, earlier = make_round(closes_at=T0 + timedelta(minutes=5)), make_round(closes_at=T0 + timedelta(minutes=3))
+    await votes.add_round(later, received_from=NODE)
+
+    assert await votes.add_round(earlier, received_from=NODE) is RoundStoreResult.UPDATED
+    assert await votes.add_round(later, received_from=NODE) is RoundStoreResult.KEPT
+
+
+async def test_announcement_naming_another_origin_is_a_conflict(votes, caplog):
+    await votes.add_round(make_round(), received_from=NODE)
+
+    assert await votes.add_round(make_round(origin_node_id="FOG-03"), received_from="FOG-03") is (
+        RoundStoreResult.CONFLICT
+    )
+    assert (await votes.get_round(make_round().round_id)).round.origin_node_id == "FOG-01"
+    assert any(r.__dict__.get("event") == "storage.round_conflict" for r in caplog.records)
+
+
+async def test_closing_stores_the_result_once_and_a_closed_round_never_changes(tmp_path):
+    path = tmp_path / "fog.db"
+    round_ = make_round()
+    calls = []
+
+    def decide(*args):
+        calls.append(args)
+        return closing_decision(*args)
+
+    async with await Database.open(path, NODE) as database:
+        repository = VoteRepository(database)
+        await repository.add_round(round_, received_from=NODE)
+        await repository.record(make_vote(decision="confirm"), received_from=PEER)
+        await repository.record(make_vote(voter_node_id="FOG-03", decision="abstain"), received_from="FOG-03")
+        first = await repository.close_round(round_.round_id, decide)
+        again = await repository.close_round(round_.round_id, decide)
+        earlier = make_round(closes_at=T0 + timedelta(minutes=1))
+        merge = await repository.add_round(earlier, received_from="FOG-02")
+
+    async with await Database.open(path, NODE) as database:
+        stored = await VoteRepository(database).get_round(round_.round_id)
+        state = await scalar(database, "SELECT state || '/' || outcome FROM vote_rounds")
+
+    assert (first.status.value, first.outcome.value, first.confirm_count, first.abstain_count) == (
+        "final", "confirmed", 1, 1)
+    assert again == first and len(calls) == 1
+    assert merge is RoundStoreResult.KEPT
+    assert stored.result == first and stored.round == round_ and not stored.is_open
+    assert state == "final/confirmed"
+
+
+async def test_closing_with_an_open_result_is_refused_and_rolled_back(votes):
+    round_ = make_round()
+    await votes.add_round(round_, received_from=NODE)
+
+    def still_open(round_, votes_, conflicted):
+        return tally_round(round_, votes_, eligible=("FOG-02", "FOG-03"), config=VotingConfig(),
+                           computed_by=NODE, now=T0)
+
+    with pytest.raises(ValueError, match="closed result"):
+        await votes.close_round(round_.round_id, still_open)
+
+    assert (await votes.get_round(round_.round_id)).is_open
+    assert await votes.close_round("e" * 64, closing_decision) is None
+
+
+async def test_open_rounds_and_listings(votes):
+    rounds = [
+        make_round(alert_id="1" * 64, opened_at=T0 + timedelta(minutes=1), closes_at=T0 + timedelta(minutes=9)),
+        make_round(alert_id="2" * 64, closes_at=T0 + timedelta(minutes=2)),
+        make_round(alert_id="2" * 64, round=2, opened_at=T0 + timedelta(minutes=3),
+                   closes_at=T0 + timedelta(minutes=8)),
+    ]
+    for round_ in rounds:
+        await votes.add_round(round_, received_from=NODE)
+    await votes.close_round(rounds[1].round_id, closing_decision)
+
+    assert [s.round for s in await votes.open_rounds()] == [rounds[2], rounds[0]]  # earliest deadline first
+    assert [s.round.round for s in await votes.rounds_for_alert("2" * 64)] == [1, 2]
+    assert [s.round for s in await votes.list_rounds(limit=2)] == [rounds[2], rounds[0]]
+    assert [s.round for s in await votes.list_rounds(alert_id="1" * 64)] == [rounds[0]]
+
+
+async def test_modified_vote_row_is_detected(db, votes):
+    vote = make_vote(decision="reject")
+    await votes.record(vote, received_from=PEER)
+    async with db.transaction() as connection:
+        await connection.execute("UPDATE votes SET decision = 'confirm'")
+
+    with pytest.raises(CorruptRecordError, match="vote"):
+        await votes.get(vote.vote_id)
+
+
+V1_VOTES_TABLE = (
+    # Schema version 1, frozen here: one revisable vote per node and alert, without rounds.
+    """CREATE TABLE votes (
+        alert_id      TEXT NOT NULL CHECK (length(alert_id) = 64),
+        voter_node_id TEXT NOT NULL,
+        decision      TEXT NOT NULL CHECK (decision IN ('confirm', 'reject', 'abstain')),
+        reason        TEXT NOT NULL,
+        cast_at       TEXT NOT NULL,
+        revision      INTEGER NOT NULL CHECK (revision BETWEEN 0 AND 2147483647),
+        content_hash  TEXT NOT NULL CHECK (length(content_hash) = 64),
+        received_at   TEXT NOT NULL,
+        PRIMARY KEY (alert_id, voter_node_id)
+    )""",
+    "CREATE INDEX idx_votes_voter ON votes (voter_node_id)",
+)
+
+
+async def test_version_1_database_is_upgraded_and_keeps_its_data(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="fog_agent")
+    path = tmp_path / "fog.db"
+    with sqlite3.connect(path) as raw:
+        for statement in CORE_TABLES + V1_VOTES_TABLE:
+            raw.execute(statement)
+        raw.execute("INSERT INTO meta (key, value) VALUES ('node_id', ?)", (NODE,))
+        raw.execute("INSERT INTO votes VALUES (?, 'FOG-02', 'confirm', '', ?, 0, ?, ?)",
+                    ("a" * 64, to_db_time(T0), "b" * 64, to_db_time(T0)))
+        raw.execute("PRAGMA user_version = 1")
+    raw.close()
+
+    async with await Database.open(path, NODE) as database:
+        await EventRepository(database).add(event(1))
+        version = await database.schema_version()
+        legacy = await scalar(database, "SELECT voter_node_id || ':' || decision FROM votes_v1")
+        repository = VoteRepository(database)
+        inserted = await repository.record(make_vote(), received_from=PEER)
+        await repository.add_round(make_round(), received_from=NODE)
+
+    assert version == SCHEMA_VERSION == 2
+    assert legacy == "FOG-02:confirm"  # old-format votes are kept, renamed
+    assert inserted is VoteStoreResult.INSERTED
+    assert any(r.__dict__.get("event") == "storage.migrated" for r in caplog.records)
 
 
 # --- Transactions and concurrency ---------------------------------------------------
@@ -514,14 +709,16 @@ async def test_concurrent_overlapping_batches(events):
     assert sum(len(s.inserted) for s in summaries) == await events.count() == 120
 
 
-async def test_concurrent_vote_revisions_keep_the_highest(votes):
-    revisions = list(range(20))
-    random.Random(7).shuffle(revisions)
+async def test_concurrent_votes_by_one_node_in_one_round_store_exactly_one(votes):
+    candidates = [make_vote(decision=d, timestamp=T0 + timedelta(seconds=i))
+                  for i, d in enumerate(["confirm", "reject", "abstain"] * 7)]
+    random.Random(7).shuffle(candidates)
 
-    results = await asyncio.gather(*(votes.record(make_vote(revision=r)) for r in revisions))
+    results = await asyncio.gather(*(votes.record(v, received_from=PEER) for v in candidates))
 
     assert results.count(VoteStoreResult.INSERTED) == 1
-    assert (await votes.get(make_vote().alert_id, make_vote().voter_node_id)).revision == 19
+    assert results.count(VoteStoreResult.CONFLICT) == len(candidates) - 1
+    assert await votes.count() == 1
 
 
 async def test_reads_run_while_writes_are_in_progress(events):

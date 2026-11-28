@@ -25,7 +25,7 @@ from fog_agent.models.common import (
     canonical_json,
     stable_hash,
 )
-from fog_agent.models.votes import TallyOutcome, VoteTally
+from fog_agent.models.votes import RoundResult, TallyOutcome
 
 #: Upper bound on the canonical JSON size of ``Alert.evidence``.
 MAX_EVIDENCE_BYTES = 16 * 1024
@@ -57,7 +57,7 @@ class AlertAssessment(StrEnum):
     #: corroborated by several independent local indicators.
     LOCALLY_DETECTED = "locally_detected_threat"
     #: Peer nodes voted to confirm the alert. This level is never stated by an
-    #: alert itself: it is derived from a :class:`VoteTally` (see
+    #: alert itself: it is derived from a final :class:`RoundResult` (see
     #: :func:`effective_assessment`), so no single node can claim it.
     COLLABORATIVELY_CONFIRMED = "collaboratively_confirmed_threat"
 
@@ -130,16 +130,19 @@ class Alert(BaseModel):
         return self
 
 
-def effective_assessment(alert: Alert, tally: VoteTally | None = None) -> AlertAssessment:
-    """Current standing of ``alert``: its own assessment, upgraded only by a confirming tally.
+def effective_assessment(alert: Alert, result: RoundResult | None = None) -> AlertAssessment:
+    """Current standing of ``alert``: its own assessment, upgraded only by a final confirming vote.
 
-    A rejected or inconclusive tally leaves the origin node's assessment as it
-    is; consumers should show the tally outcome next to it.
+    Only a round whose result is *final* (closed with the quorum reached) and
+    *confirmed* makes an alert a collaboratively confirmed threat. Provisional
+    results, rounds without enough participation, and rejected or
+    inconclusive outcomes leave the origin node's assessment as it is;
+    consumers should show the round result next to it.
     """
-    if tally is None:
+    if result is None:
         return alert.assessment
-    if tally.alert_id != alert.alert_id:
-        raise ValueError("the tally is for a different alert")
-    if tally.outcome is TallyOutcome.CONFIRMED:
+    if result.alert_id != alert.alert_id:
+        raise ValueError("the round result is for a different alert")
+    if result.final_outcome is TallyOutcome.CONFIRMED:
         return AlertAssessment.COLLABORATIVELY_CONFIRMED
     return alert.assessment

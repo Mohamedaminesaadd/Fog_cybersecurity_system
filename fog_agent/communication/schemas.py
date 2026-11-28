@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from fog_agent.models.alerts import Alert
 from fog_agent.models.common import NodeId, UtcDatetime
+from fog_agent.models.votes import RoundResult, Vote
 
 #: Header in which a node names itself. Informational today (identity comes from
 #: the source address); a mismatch with the address is refused.
@@ -36,7 +37,7 @@ class CommunicationConfig(BaseModel):
     health_check_interval_seconds: Annotated[float, Field(gt=0, le=3600)] = 15.0
     #: Undelivered messages kept per peer (oldest dropped first); 0 disables the outbox.
     outbox_size: Annotated[int, Field(ge=0, le=100_000)] = 1000
-    #: Alerts and votes timestamped further in the future than this are refused.
+    #: Alerts, rounds and votes timestamped further in the future than this are refused.
     max_clock_skew_seconds: Annotated[float, Field(ge=0, le=86_400)] = 300.0
     #: Largest request body the API accepts.
     max_request_bytes: Annotated[int, Field(ge=1024, le=10 * 1024 * 1024)] = 256 * 1024
@@ -51,7 +52,7 @@ class CommunicationConfig(BaseModel):
 
 
 class SubmissionResult(BaseModel):
-    """Answer to ``POST /alerts`` and ``POST /votes``."""
+    """Answer to ``POST /alerts``, ``POST /rounds`` and ``POST /votes``."""
 
     status: Literal["inserted", "updated", "duplicate", "stale"]
     id: str
@@ -89,3 +90,13 @@ class HealthReport(BaseModel):
     peers_total: int
     #: Messages waiting for an unreachable peer, per peer.
     outbox: dict[str, int] = {}
+
+
+class RoundDetail(BaseModel):
+    """Answer to ``GET /rounds/{round_id}``: this node's own result and the votes behind it."""
+
+    result: RoundResult
+    #: Votes this node accepted in the round, by voter.
+    votes: list[Vote]
+    #: Votes refused because their voter had already voted differently (equivocation).
+    conflicting_votes: list[Vote] = []

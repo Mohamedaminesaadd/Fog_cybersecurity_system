@@ -56,7 +56,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 #: UPSERT (``ON CONFLICT ... DO``) needs SQLite 3.24.
 MIN_SQLITE_VERSION = (3, 24, 0)
 DEFAULT_BUSY_TIMEOUT = 5.0
@@ -90,7 +90,8 @@ _ALERT_COLUMNS = f"""
     evidence         TEXT NOT NULL,
     content_hash     TEXT NOT NULL CHECK (length(content_hash) = 64)"""
 
-SCHEMA: tuple[str, ...] = (
+#: Tables unchanged since schema version 1.
+CORE_TABLES: tuple[str, ...] = (
     """CREATE TABLE meta (
         key   TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -128,21 +129,75 @@ SCHEMA: tuple[str, ...] = (
     "CREATE INDEX idx_peer_alerts_received ON peer_alerts (received_at)",
     "CREATE INDEX idx_peer_alerts_origin ON peer_alerts (origin_node_id, received_at)",
     "CREATE INDEX idx_peer_alerts_source_ip ON peer_alerts (source_ip, created_at)",
-    # Current vote of each node on each alert (ours and our peers').
-    # No foreign key: a vote can arrive before the alert it refers to.
-    """CREATE TABLE votes (
-        alert_id      TEXT NOT NULL CHECK (length(alert_id) = 64),
-        voter_node_id TEXT NOT NULL,
-        decision      TEXT NOT NULL CHECK (decision IN ('confirm', 'reject', 'abstain')),
-        reason        TEXT NOT NULL,
-        cast_at       TEXT NOT NULL,
-        revision      INTEGER NOT NULL CHECK (revision BETWEEN 0 AND 2147483647),
-        content_hash  TEXT NOT NULL CHECK (length(content_hash) = 64),
-        received_at   TEXT NOT NULL,
-        PRIMARY KEY (alert_id, voter_node_id)
-    )""",
-    "CREATE INDEX idx_votes_voter ON votes (voter_node_id)",
 )
+
+#: Voting rounds, votes and evidence of conflicting votes (schema version 2).
+#: No foreign keys between them or to alerts: a vote can arrive before the
+#: announcement of its round, and both before the alert they refer to.
+VOTING_TABLES: tuple[str, ...] = (
+    # Every round this node knows of, its own or announced by a peer, and,
+    # once closed, the result this node computed (kept as it was at closing).
+    """CREATE TABLE vote_rounds (
+        round_id          TEXT PRIMARY KEY CHECK (length(round_id) = 64),
+        alert_id          TEXT NOT NULL CHECK (length(alert_id) = 64),
+        round_number      INTEGER NOT NULL CHECK (round_number BETWEEN 1 AND 1000),
+        protocol_version  INTEGER NOT NULL,
+        origin_node_id    TEXT NOT NULL,
+        initiator_node_id TEXT NOT NULL,
+        opened_at         TEXT NOT NULL,
+        closes_at         TEXT NOT NULL,
+        received_from     TEXT NOT NULL,
+        recorded_at       TEXT NOT NULL,
+        state             TEXT NOT NULL DEFAULT 'open'
+                          CHECK (state IN ('open', 'final', 'insufficient_participation')),
+        outcome           TEXT CHECK (outcome IN ('confirmed', 'rejected', 'inconclusive')),
+        closed_at         TEXT,
+        result            TEXT,
+        UNIQUE (alert_id, round_number)
+    )""",
+    "CREATE INDEX idx_vote_rounds_state ON vote_rounds (state, closes_at)",
+    # One vote per node per round: ours and our peers'.
+    """CREATE TABLE votes (
+        vote_id          TEXT PRIMARY KEY CHECK (length(vote_id) = 64),
+        round_id         TEXT NOT NULL CHECK (length(round_id) = 64),
+        alert_id         TEXT NOT NULL CHECK (length(alert_id) = 64),
+        round_number     INTEGER NOT NULL CHECK (round_number BETWEEN 1 AND 1000),
+        protocol_version INTEGER NOT NULL,
+        voter_node_id    TEXT NOT NULL,
+        decision         TEXT NOT NULL CHECK (decision IN ('confirm', 'reject', 'abstain')),
+        timestamp        TEXT NOT NULL,
+        evidence         TEXT NOT NULL,
+        received_from    TEXT NOT NULL,
+        received_at      TEXT NOT NULL,
+        UNIQUE (round_id, voter_node_id)
+    )""",
+    "CREATE INDEX idx_votes_alert ON votes (alert_id)",
+    # A second, different vote by the same node in the same round (equivocation).
+    # Refused, but kept as evidence: the first one per node and round.
+    """CREATE TABLE vote_conflicts (
+        round_id      TEXT NOT NULL CHECK (length(round_id) = 64),
+        voter_node_id TEXT NOT NULL,
+        vote_id       TEXT NOT NULL CHECK (length(vote_id) = 64),
+        vote          TEXT NOT NULL,
+        received_from TEXT NOT NULL,
+        received_at   TEXT NOT NULL,
+        PRIMARY KEY (round_id, voter_node_id)
+    )""",
+)
+
+#: Complete schema of a new database (current version).
+SCHEMA: tuple[str, ...] = CORE_TABLES + VOTING_TABLES
+
+#: Statements that upgrade a database from the previous schema version.
+MIGRATIONS: dict[int, tuple[str, ...]] = {
+    # Version 1 stored one revisable vote per node and alert, without rounds.
+    # Those rows are kept, renamed, for reference; the voting engine does not read them.
+    2: (
+        "DROP INDEX IF EXISTS idx_votes_voter",
+        "ALTER TABLE votes RENAME TO votes_v1",
+        *VOTING_TABLES,
+    ),
+}
 
 
 class StorageError(Exception):
@@ -396,6 +451,15 @@ async def _initialise(connection: aiosqlite.Connection, node_id: str, path: Path
                 raise DatabaseNodeMismatch(
                     f"database {path} belongs to node {owner!r}, not {node_id!r}; "
                     "each fog node must use its own database"
+                )
+            for target in range(version + 1, SCHEMA_VERSION + 1):
+                for statement in MIGRATIONS[target]:
+                    await connection.execute(statement)
+                await connection.execute(f"PRAGMA user_version = {target}")
+                logger.info(
+                    "database schema upgraded",
+                    extra={"event": "storage.migrated", "path": str(path), "from_version": target - 1,
+                           "to_version": target},
                 )
         await connection.execute("COMMIT")
     except BaseException:

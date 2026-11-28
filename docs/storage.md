@@ -13,7 +13,9 @@ accident.
 | `events` | normalised events observed by this node | `event_id` (content hash) | time; source IP + time; event type + time |
 | `alerts` | alerts raised by this node's detector | `alert_id` | detection time; source IP; rule |
 | `peer_alerts` | alerts received from peers, plus `received_from` and `received_at` | `alert_id` | reception time; origin node; source IP |
-| `votes` | the current vote of each node on each alert (ours and peers') | `(alert_id, voter_node_id)` | voter |
+| `vote_rounds` | every voting round this node knows of, and its result once closed | `round_id`; unique `(alert_id, round_number)` | state + deadline |
+| `votes` | one vote per node and round (ours and peers') | `vote_id` (content hash); unique `(round_id, voter_node_id)` | alert |
+| `vote_conflicts` | evidence of a node voting twice differently in a round | `(round_id, voter_node_id)` | — |
 | `meta` | owner node | `key` | — |
 
 Own and peer alerts live in separate tables, so nothing a peer sends can
@@ -32,12 +34,18 @@ The first stored version always wins.
 | own alert with a known `alert_id` | `DUPLICATE` (a replay after restart re-raises the same alert) |
 | peer alert, identical re-delivery | `DUPLICATE` |
 | peer alert, same `alert_id`, different content | `CONFLICT`: refused and logged (`storage.peer_alert_conflict`) |
-| vote, higher revision | `UPDATED` |
-| vote, same revision and content | `DUPLICATE` |
-| vote, same revision, different content | `CONFLICT`: refused and logged (`storage.vote_conflict`) |
-| vote, lower revision | `STALE`: ignored |
+| round announcement, identical | `DUPLICATE` |
+| round announcement, other deadline or initiator | `UPDATED` if it closes earlier (deterministic merge), else `KEPT`; a closed round never changes |
+| round announcement naming another origin | `CONFLICT`: refused and logged (`storage.round_conflict`) |
+| vote with a known `vote_id` | `DUPLICATE` |
+| second, different vote by the same node in the same round | `CONFLICT`: refused, logged (`storage.vote_conflict`), the first one kept in `vote_conflicts` |
+| vote for a closed round, or cast after its deadline | `LATE`: refused |
 
-Votes may arrive before the alert they refer to; they are kept (no foreign key).
+Votes may arrive before their round and before the alert they refer to;
+they are kept (no foreign keys). The voting rules are in
+[voting.md](voting.md); storage applies each of them in one transaction.
+Closing a round reads its votes and stores the result in the same
+transaction, so no vote can slip in between.
 
 ## Transactions and concurrency
 
@@ -63,8 +71,11 @@ Votes may arrive before the alert they refer to; they are kept (no foreign key).
 - **Integrity**: rows are re-validated against the Pydantic models when
   read; a tampered or corrupted row raises `CorruptRecordError` instead of
   being returned. `Database.quick_check()` runs SQLite's integrity check.
-- **Schema version** is stored in `PRAGMA user_version`. A database written by
-  a newer agent version is refused rather than misread.
+- **Schema version** is stored in `PRAGMA user_version` (currently 2). A
+  database written by a newer agent version is refused rather than misread.
+  An older one is upgraded in place when opened: version 1 had a revisable
+  vote per node and alert without rounds; its `votes` table is kept, renamed
+  `votes_v1`, and the voting tables are created.
 - **Retention**: `EventRepository.delete_older_than(cutoff)` deletes old events.
   Nothing calls it automatically yet; Suricata `flow` events in particular
   make the table grow quickly.

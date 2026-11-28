@@ -8,13 +8,14 @@ the FogShield WireGuard range. Never replace these with real sensor logs.
 from __future__ import annotations
 
 import copy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fog_agent.models import (
     Alert,
     SecurityEvent,
     Vote,
+    VotingRound,
     compute_alert_id,
 )
 
@@ -87,13 +88,29 @@ def make_alert(**overrides: Any) -> Alert:
     return Alert(**fields)
 
 
-def make_vote(**overrides: Any) -> Vote:
+def make_round(**overrides: Any) -> VotingRound:
+    """Round 1 on ``make_alert()`` (raised by FOG-01), opened by FOG-01 for five minutes."""
     fields: dict[str, Any] = {
         "alert_id": make_alert().alert_id,
-        "voter_node_id": "FOG-02",
-        "decision": "confirm",
-        "reason": "Observed related traffic from the same source.",
-        "cast_at": T0,
+        "round": 1,
+        "origin_node_id": "FOG-01",
+        "initiator_node_id": "FOG-01",
+        "opened_at": T0,
+        "closes_at": T0 + timedelta(minutes=5),
     }
     fields.update(overrides)
-    return Vote(**fields)
+    return VotingRound(**fields)
+
+
+def make_vote(**overrides: Any) -> Vote:
+    """FOG-02's vote in round 1 on ``make_alert()``; ``vote_id`` is computed from the content."""
+    fields: dict[str, Any] = {
+        "alert_id": make_alert().alert_id,
+        "round": 1,
+        "voter_node_id": "FOG-02",
+        "decision": "confirm",
+        "timestamp": T0,
+        "evidence": {"summary": "Synthetic: this node raised its own alert on the same source."},
+    }
+    fields.update(overrides)
+    return Vote.create(**fields)

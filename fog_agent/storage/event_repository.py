@@ -80,9 +80,18 @@ class EventRepository:
             row = await cursor.fetchone()
         return _event_from_row(row) if row is not None else None
 
-    async def count(self) -> int:
+    async def count(
+        self,
+        *,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        source_ip: str | None = None,
+        event_type: str | None = None,
+    ) -> int:
+        """Number of events matching every given filter (all events without filters)."""
+        where, params = _where(since, until, source_ip, event_type)
         async with self._db.reader() as connection:
-            row = await (await connection.execute("SELECT COUNT(*) FROM events")).fetchone()
+            row = await (await connection.execute(f"SELECT COUNT(*) FROM events {where}", params)).fetchone()
         return int(row[0])
 
     async def query(
@@ -95,20 +104,7 @@ class EventRepository:
         limit: int = 100,
     ) -> list[SecurityEvent]:
         """Events matching every given filter, newest first (by event time)."""
-        clauses, params = [], []
-        if since is not None:
-            clauses.append("timestamp >= ?")
-            params.append(to_db_time(since))
-        if until is not None:
-            clauses.append("timestamp <= ?")
-            params.append(to_db_time(until))
-        if source_ip is not None:
-            clauses.append("source_ip = ?")
-            params.append(ip_text(source_ip))
-        if event_type is not None:
-            clauses.append("event_type = ?")
-            params.append(event_type)
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        where, params = _where(since, until, source_ip, event_type)
         sql = f"SELECT * FROM events {where} ORDER BY timestamp DESC, event_id LIMIT ?"
         async with self._db.reader() as connection:
             rows = await (await connection.execute(sql, (*params, check_limit(limit)))).fetchall()
@@ -138,6 +134,25 @@ class EventRepository:
             json_text(event.raw_event),
             stored_at,
         )
+
+
+def _where(
+    since: datetime | None, until: datetime | None, source_ip: str | None, event_type: str | None
+) -> tuple[str, list[object]]:
+    clauses, params = [], []
+    if since is not None:
+        clauses.append("timestamp >= ?")
+        params.append(to_db_time(since))
+    if until is not None:
+        clauses.append("timestamp <= ?")
+        params.append(to_db_time(until))
+    if source_ip is not None:
+        clauses.append("source_ip = ?")
+        params.append(ip_text(source_ip))
+    if event_type is not None:
+        clauses.append("event_type = ?")
+        params.append(event_type)
+    return (f"WHERE {' AND '.join(clauses)}" if clauses else ""), params
 
 
 def _event_from_row(row: sqlite3.Row) -> SecurityEvent:

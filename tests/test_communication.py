@@ -35,7 +35,8 @@ from fog_agent.main import main, run_node
 from fog_agent.models import compute_alert_id
 from fog_agent.models.node import NodeStatus, PeerNode
 from fog_agent.storage import AlertRepository, Database, PeerAlertRepository, VoteRepository
-from tests.factories import T0, make_alert, make_vote
+from tests.factories import T0, make_alert, make_round, make_vote
+from tests.fakes import FakeNetwork
 
 NOW = datetime(2026, 11, 28, 15, 0, tzinfo=UTC)
 NODES = {"FOG-01": "10.8.0.1", "FOG-02": "10.8.0.3", "FOG-03": "10.8.0.4"}
@@ -287,7 +288,7 @@ async def test_storage_failure_while_receiving_is_reported_as_503(mesh):
 # --- API: votes ---------------------------------------------------------------------
 
 
-async def test_vote_reception_follows_revision_rules(mesh):
+async def test_vote_reception_rules(mesh):
     alert_id = alert_from("FOG-01").alert_id
 
     def vote(**changes):
@@ -296,16 +297,15 @@ async def test_vote_reception_follows_revision_rules(mesh):
     async with http(mesh["FOG-01"].app, as_ip=NODES["FOG-02"]) as client:
         first = await client.post("/votes", json=vote(decision="abstain"))
         again = await client.post("/votes", json=vote(decision="abstain"))
-        newer = await client.post("/votes", json=vote(decision="confirm", revision=1))
-        older = await client.post("/votes", json=vote(decision="reject", revision=0))
-        contradicting = await client.post("/votes", json=vote(decision="reject", revision=1))
+        changed_mind = await client.post("/votes", json=vote(decision="confirm"))
+        next_round = await client.post("/votes", json=vote(decision="confirm", round=2))
 
-    assert [(r.status_code, r.json().get("status")) for r in (first, again, newer, older)] == [
-        (201, "inserted"), (200, "duplicate"), (200, "updated"), (200, "stale"),
+    assert [(r.status_code, r.json().get("status")) for r in (first, again, next_round)] == [
+        (201, "inserted"), (200, "duplicate"), (201, "inserted"),
     ]
-    assert contradicting.status_code == 409
-    stored = await VoteRepository(mesh["FOG-01"].database).get(alert_id, "FOG-02")
-    assert (stored.decision.value, stored.revision) == ("confirm", 1)
+    assert changed_mind.status_code == 409  # one vote per node and round
+    stored = await VoteRepository(mesh["FOG-01"].database).vote_of(make_vote(alert_id=alert_id).round_id, "FOG-02")
+    assert stored.decision.value == "abstain"
 
 
 async def test_a_node_may_only_submit_its_own_votes(mesh):
@@ -318,49 +318,20 @@ async def test_a_node_may_only_submit_its_own_votes(mesh):
 
 async def test_vote_cast_in_the_future_is_refused(mesh):
     async with http(mesh["FOG-01"].app, as_ip=NODES["FOG-02"]) as client:
-        response = await client.post("/votes", json=payload(make_vote(cast_at=NOW + timedelta(hours=1))))
+        response = await client.post("/votes", json=payload(make_vote(timestamp=NOW + timedelta(hours=1))))
 
     assert response.status_code == 422
 
 
-@pytest.mark.parametrize("change", [{"decision": "maybe"}, {"revision": -1}, {"alert_id": "x"}, {"extra": 1}])
+@pytest.mark.parametrize(
+    "change", [{"decision": "maybe"}, {"round": 0}, {"alert_id": "x"}, {"extra": 1}, {"decision": "reject"}]
+)
 async def test_invalid_votes_are_rejected_by_validation(mesh, change):
     async with http(mesh["FOG-01"].app, as_ip=NODES["FOG-02"]) as client:
         assert (await client.post("/votes", json=payload(make_vote()) | change)).status_code == 422
 
 
 # --- Peer client: in-process network ------------------------------------------------
-
-
-class FakeNetwork(httpx.AsyncBaseTransport):
-    """Routes requests to node apps by destination address, as if sent from ``sender_ip``.
-
-    ``script[host]`` lists outcomes to produce before reaching the app: an HTTP
-    status code, or an exception class (e.g. ``httpx.ReadTimeout``).
-    """
-
-    def __init__(self, sender_ip: str, apps: dict[str, object]) -> None:
-        self.sender_ip = sender_ip
-        self.apps = apps
-        self.down: set[str] = set()
-        self.script: dict[str, list] = {}
-        self.requests: list[httpx.Request] = []
-
-    def calls_to(self, host: str) -> int:
-        return sum(1 for r in self.requests if r.url.host == host)
-
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        self.requests.append(request)
-        host = request.url.host
-        if self.script.get(host):
-            outcome = self.script[host].pop(0)
-            if isinstance(outcome, int):
-                return httpx.Response(outcome, json={"detail": "scripted"}, request=request)
-            raise outcome("scripted failure", request=request)
-        if host in self.down or host not in self.apps:
-            raise httpx.ConnectError("connection refused", request=request)
-        transport = httpx.ASGITransport(app=self.apps[host], client=(self.sender_ip, 40000))
-        return await transport.handle_async_request(request)
 
 
 @pytest.fixture
@@ -406,16 +377,18 @@ async def test_rebroadcast_is_recognised_as_duplicate(client):
     assert statuses(await client.broadcast_alert(alert_from("FOG-01"))) == {"FOG-02": "duplicate", "FOG-03": "duplicate"}
 
 
-async def test_votes_are_broadcast_with_revisions(mesh, client):
+async def test_votes_are_broadcast_once_per_round(mesh, client):
     alert_id = alert_from("FOG-02").alert_id
 
     first = await client.broadcast_vote(make_vote(alert_id=alert_id, voter_node_id="FOG-01"))
-    newer = await client.broadcast_vote(make_vote(alert_id=alert_id, voter_node_id="FOG-01", decision="reject", revision=1))
-    stale = await client.broadcast_vote(make_vote(alert_id=alert_id, voter_node_id="FOG-01"))
+    again = await client.broadcast_vote(make_vote(alert_id=alert_id, voter_node_id="FOG-01"))
+    other = await client.broadcast_vote(make_vote(alert_id=alert_id, voter_node_id="FOG-01", decision="reject"))
 
-    assert statuses(first) == statuses(newer) == {"FOG-02": "delivered", "FOG-03": "delivered"}
-    assert statuses(stale) == {"FOG-02": "duplicate", "FOG-03": "duplicate"}
-    assert (await VoteRepository(mesh["FOG-03"].database).get(alert_id, "FOG-01")).revision == 1
+    assert statuses(first) == {"FOG-02": "delivered", "FOG-03": "delivered"}
+    assert statuses(again) == {"FOG-02": "duplicate", "FOG-03": "duplicate"}
+    assert statuses(other) == {"FOG-02": "conflict", "FOG-03": "conflict"}  # peers keep the first vote
+    stored = await VoteRepository(mesh["FOG-03"].database).vote_of(make_vote(alert_id=alert_id).round_id, "FOG-01")
+    assert stored.decision.value == "confirm"
 
 
 async def test_unavailable_peer_does_not_prevent_delivery_to_the_others(mesh, client, network, delays):
@@ -538,19 +511,21 @@ async def test_outbox_is_bounded(mesh, network, delays, caplog):
     assert any(r.__dict__.get("event") == "peer.outbox_overflow" for r in caplog.records)
 
 
-async def test_queued_vote_is_replaced_by_its_newer_revision(mesh, client, network, monotonic):
+async def test_queued_messages_are_kept_once_and_delivered_in_order(mesh, client, network, monotonic):
     network.down.add(NODES["FOG-03"])
-    alert_id = alert_from("FOG-02").alert_id
-    await client.broadcast_vote(make_vote(alert_id=alert_id, voter_node_id="FOG-01", revision=0))
-    await client.broadcast_vote(make_vote(alert_id=alert_id, voter_node_id="FOG-01", decision="reject", revision=1))
-    assert client.outbox_sizes()["FOG-03"] == 1
+    alert = alert_from("FOG-01")
+    round_ = make_round(alert_id=alert.alert_id, closes_at=NOW + timedelta(minutes=5), opened_at=NOW)
+    await client.broadcast_alert(alert)
+    await client.broadcast_round(round_)
+    await client.broadcast_round(round_)  # queued twice, kept once
+    assert client.outbox_sizes()["FOG-03"] == 2
 
     network.down.clear()
     monotonic.value += 10
-    await client.flush_outbox()
+    assert await client.flush_outbox() == {"FOG-03": 2}
 
-    stored = await VoteRepository(mesh["FOG-03"].database).get(alert_id, "FOG-01")
-    assert (stored.decision.value, stored.revision) == ("reject", 1)
+    stored = await VoteRepository(mesh["FOG-03"].database).get_round(round_.round_id)
+    assert stored.round == round_ and stored.received_from == "FOG-01"
 
 
 async def test_without_outbox_undelivered_messages_are_reported(mesh, network):
@@ -609,11 +584,13 @@ async def test_pulling_from_an_unavailable_peer_raises(client, network):
         await client.fetch_alerts("FOG-02")
 
 
-async def test_only_own_alerts_and_votes_are_broadcast(client):
+async def test_only_own_alerts_rounds_and_votes_are_broadcast(client):
     with pytest.raises(ValueError, match="own alerts"):
         await client.broadcast_alert(alert_from("FOG-02"))
     with pytest.raises(ValueError, match="own votes"):
         await client.broadcast_vote(make_vote(voter_node_id="FOG-02"))
+    with pytest.raises(ValueError, match="rounds it opened"):
+        await client.broadcast_round(make_round(initiator_node_id="FOG-02"))
 
 
 async def test_standalone_node_broadcasts_to_nobody():

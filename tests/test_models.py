@@ -16,18 +16,22 @@ from fog_agent.models import (
     PeerNode,
     SecurityEvent,
     Severity,
+    RoundResult,
+    RoundStatus,
     TallyOutcome,
     Vote,
     VoteDecision,
-    VoteTally,
+    VotingRound,
     compute_alert_id,
     compute_event_id,
+    compute_round_id,
     effective_assessment,
     stable_hash,
 )
 from fog_agent.models.alerts import MAX_EVENT_REFERENCES, MAX_EVIDENCE_BYTES
-from fog_agent.models.votes import MAX_VOTE_REVISION
-from tests.factories import SYNTHETIC_SURICATA_ALERT, T0, make_alert, make_event, make_vote
+from fog_agent.models.votes import MAX_EVIDENCE_REFERENCES as MAX_VOTE_REFERENCES
+from fog_agent.models.votes import MAX_ROUND_NUMBER
+from tests.factories import SYNTHETIC_SURICATA_ALERT, T0, make_alert, make_event, make_round, make_vote
 
 HEX_A = "a" * 64
 
@@ -312,25 +316,28 @@ def test_assessment_levels_are_ordered():
 
 
 @pytest.mark.parametrize(
-    ("outcome", "expected"),
+    ("status", "outcome", "expected"),
     [
-        (None, AlertAssessment.LOCALLY_DETECTED),
-        ("confirmed", AlertAssessment.COLLABORATIVELY_CONFIRMED),
-        ("rejected", AlertAssessment.LOCALLY_DETECTED),
-        ("inconclusive", AlertAssessment.LOCALLY_DETECTED),
-        ("pending", AlertAssessment.LOCALLY_DETECTED),
+        (None, None, AlertAssessment.LOCALLY_DETECTED),
+        ("final", "confirmed", AlertAssessment.COLLABORATIVELY_CONFIRMED),
+        ("final", "rejected", AlertAssessment.LOCALLY_DETECTED),
+        ("final", "inconclusive", AlertAssessment.LOCALLY_DETECTED),
+        # Not final yet: even a unanimous confirmation so far does not upgrade the alert.
+        ("provisional", "confirmed", AlertAssessment.LOCALLY_DETECTED),
+        ("quorum_reached", "confirmed", AlertAssessment.LOCALLY_DETECTED),
+        ("insufficient_participation", None, AlertAssessment.LOCALLY_DETECTED),
     ],
 )
-def test_only_a_confirming_tally_makes_an_alert_collaboratively_confirmed(outcome, expected):
+def test_only_a_final_confirming_round_makes_an_alert_collaboratively_confirmed(status, outcome, expected):
     alert = make_alert(assessment="locally_detected_threat")
-    tally = None if outcome is None else _tally(alert_id=alert.alert_id, outcome=outcome, confirm_count=2, abstain_count=0)
+    result = None if status is None else _result(alert_id=alert.alert_id, status=status, outcome=outcome)
 
-    assert effective_assessment(alert, tally) is expected
+    assert effective_assessment(alert, result) is expected
 
 
-def test_effective_assessment_refuses_a_tally_for_another_alert():
+def test_effective_assessment_refuses_a_result_for_another_alert():
     with pytest.raises(ValueError, match="different alert"):
-        effective_assessment(make_alert(), _tally(alert_id="b" * 64))
+        effective_assessment(make_alert(), _result(alert_id="b" * 64))
 
 
 def test_alert_from_peer_with_unknown_field_is_rejected():
@@ -340,28 +347,64 @@ def test_alert_from_peer_with_unknown_field_is_rejected():
         Alert.model_validate(payload)
 
 
-# --- Vote and VoteTally ---------------------------------------------------------
+# --- Votes, rounds and results ---------------------------------------------------
 
 
 def test_vote_defaults_and_round_trip():
-    vote = make_vote(reason="")
+    vote = make_vote()
 
-    assert vote.revision == 0
-    assert vote.decision is VoteDecision.CONFIRM
+    assert (vote.protocol_version, vote.round, vote.decision) == (1, 1, VoteDecision.CONFIRM)
+    assert vote.round_id == compute_round_id(vote.alert_id, 1)
     assert Vote.model_validate_json(vote.model_dump_json()) == vote
+
+
+def test_vote_id_is_pinned():
+    # Nodes recognise duplicates by vote_id, so every node must compute the same
+    # value for the same vote. Changing it breaks compatibility between versions.
+    vote = make_vote(alert_id=HEX_A, evidence={})
+
+    assert vote.vote_id == "cb20056830bf24820947336867cb313313b32fe1b0df5729dd744034232c0009"
+    assert compute_round_id(HEX_A, 1) == "89e6c184b7b86c2d8f354db108eb6ab17536bfc30af0cdd236f1f42ad03e710c"
+
+
+def test_vote_id_identifies_the_content():
+    vote = make_vote()
+
+    assert make_vote().vote_id == vote.vote_id  # a re-sent copy is recognisably the same vote
+    for change in ({"decision": "reject"}, {"round": 2}, {"timestamp": T0 + timedelta(seconds=1)},
+                   {"evidence": {"summary": "other"}}, {"voter_node_id": "FOG-03"}):
+        assert make_vote(**change).vote_id != vote.vote_id
+
+
+def test_vote_whose_id_does_not_match_its_content_is_rejected():
+    tampered = make_vote().model_dump(mode="json") | {"decision": "reject"}
+
+    with pytest.raises(ValidationError, match="vote_id does not match"):
+        Vote.model_validate(tampered)
+
+
+def test_vote_from_another_protocol_version_is_rejected():
+    payload = make_vote().model_dump(mode="json") | {"protocol_version": 2}
+
+    with pytest.raises(ValidationError, match="unsupported voting protocol version 2"):
+        Vote.model_validate(payload)
 
 
 @pytest.mark.parametrize(
     "change",
     [
         {"decision": "maybe"},
-        {"revision": -1},
-        {"revision": MAX_VOTE_REVISION + 1},
-        {"revision": 10**30},
-        {"reason": "x" * 501},
+        {"decision": "CONFIRMED"},
+        {"round": 0},
+        {"round": MAX_ROUND_NUMBER + 1},
+        {"round": "1"},
         {"alert_id": "not-a-digest"},
         {"voter_node_id": "FOG 02"},
-        {"cast_at": datetime(2026, 11, 28, 14, 5)},
+        {"timestamp": datetime(2026, 11, 28, 14, 5)},
+        {"evidence": {"summary": "x" * 501}},
+        {"evidence": {"related_alert_ids": [HEX_A] * (MAX_VOTE_REFERENCES + 1)}},
+        {"evidence": {"observed_events": -1}},
+        {"evidence": {"injected": True}},
     ],
 )
 def test_invalid_votes_are_rejected(change):
@@ -369,52 +412,100 @@ def test_invalid_votes_are_rejected(change):
         make_vote(**change)
 
 
-def test_vote_revision_fits_a_sqlite_integer():
-    import sqlite3
+def test_vote_message_must_carry_its_id():
+    payload = make_vote().model_dump(mode="json")
+    del payload["vote_id"]
 
-    vote = make_vote(revision=MAX_VOTE_REVISION)
-    db = sqlite3.connect(":memory:")
-    db.execute("CREATE TABLE votes (revision INTEGER)")
-    db.execute("INSERT INTO votes VALUES (?)", (vote.revision,))
-
-    assert db.execute("SELECT revision FROM votes").fetchone() == (MAX_VOTE_REVISION,)
+    with pytest.raises(ValidationError, match="vote_id"):
+        Vote.model_validate(payload)
 
 
-def _tally(**overrides):
+def test_round_defaults_and_identifier():
+    round_ = make_round()
+
+    assert (round_.protocol_version, round_.round, round_.duration_seconds) == (1, 1, 300.0)
+    assert round_.round_id == compute_round_id(round_.alert_id, 1) == make_vote().round_id
+    assert VotingRound.model_validate_json(round_.model_dump_json()) == round_
+
+
+def test_round_id_does_not_depend_on_who_opened_it():
+    assert make_round(initiator_node_id="FOG-03").round_id == make_round().round_id
+    assert make_round(round=2).round_id != make_round().round_id
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"closes_at": T0},
+        {"closes_at": T0 - timedelta(seconds=1)},
+        {"protocol_version": 0},
+        {"round": 0},
+        {"origin_node_id": ""},
+        {"opened_at": datetime(2026, 11, 28, 14, 5)},
+    ],
+)
+def test_invalid_rounds_are_rejected(change):
+    with pytest.raises(ValidationError):
+        make_round(**change)
+
+
+def _result(**overrides):
     fields = {
+        "round_id": compute_round_id(HEX_A, 1),
         "alert_id": HEX_A,
-        "outcome": "pending",
+        "round": 1,
+        "origin_node_id": "FOG-01",
+        "initiator_node_id": "FOG-01",
+        "computed_by": "FOG-02",
+        "status": "final",
+        "outcome": "confirmed",
         "confirm_count": 1,
         "reject_count": 0,
         "abstain_count": 1,
-        "eligible_voters": 3,
+        "eligible_voters": ("FOG-02", "FOG-03"),
         "quorum": 2,
-        "computed_at": T0,
+        "voters": ("FOG-02", "FOG-03"),
+        "opened_at": T0,
+        "closes_at": T0 + timedelta(minutes=5),
+        "closed_at": T0 + timedelta(minutes=1),
+        "computed_at": T0 + timedelta(minutes=1),
     }
-    return VoteTally(**(fields | overrides))
+    status = overrides.get("status", fields["status"])
+    if status in ("provisional", "quorum_reached"):
+        fields["closed_at"] = None
+    if status == "insufficient_participation":
+        fields |= {"outcome": None, "confirm_count": 1, "abstain_count": 0, "voters": ("FOG-02",)}
+    return RoundResult(**(fields | overrides))
 
 
-def test_tally_counts_votes_received():
-    tally = _tally()
+def test_result_reports_missing_voters_and_final_outcome():
+    result = _result(status="provisional", outcome="confirmed", confirm_count=1, abstain_count=0, voters=("FOG-02",))
 
-    assert tally.votes_received == 2
-    assert tally.outcome is TallyOutcome.PENDING
-
-
-def test_tally_cannot_count_more_votes_than_voters():
-    with pytest.raises(ValidationError, match="eligible voters"):
-        _tally(confirm_count=3, abstain_count=1)
+    assert result.missing_voters == ("FOG-03",)
+    assert result.votes_counted == 1
+    assert result.final_outcome is None  # not final yet
+    assert _result().final_outcome is TallyOutcome.CONFIRMED
+    assert RoundStatus.FINAL.is_closed and not RoundStatus.QUORUM_REACHED.is_closed
 
 
-def test_tally_quorum_cannot_exceed_voters():
-    with pytest.raises(ValidationError, match="quorum"):
-        _tally(quorum=4)
-
-
-@pytest.mark.parametrize("change", [{"eligible_voters": 0}, {"quorum": 0}, {"reject_count": -1}])
-def test_tally_counts_must_be_in_range(change):
-    with pytest.raises(ValidationError):
-        _tally(**change)
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"quorum": 3}, "exceeds"),
+        ({"voters": ("FOG-02", "FOG-04")}, "eligible voters"),
+        ({"confirm_count": 2}, "do not match"),
+        ({"eligible_voters": ()}, "at least one"),
+        ({"outcome": None}, "outcome must be empty"),
+        ({"status": "insufficient_participation", "outcome": "confirmed"}, "outcome must be empty"),
+        ({"closed_at": None}, "closed_at"),
+        ({"status": "provisional", "closed_at": T0}, "closed_at"),
+        ({"eligible_voters": ("FOG-01", "FOG-02", "FOG-03")}, "origin"),
+        ({"excluded_voters": ("FOG-02",)}, "both counted and excluded"),
+    ],
+)
+def test_inconsistent_results_are_rejected(change, message):
+    with pytest.raises(ValidationError, match=message):
+        _result(**change)
 
 
 # --- PeerNode and NodeInfo ------------------------------------------------------

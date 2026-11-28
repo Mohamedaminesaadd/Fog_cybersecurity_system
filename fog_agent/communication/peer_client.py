@@ -1,7 +1,8 @@
 """Outbound communication with peer nodes, and the peers' availability status.
 
-There is no central server: every node sends its own alerts and votes
-directly to each configured peer. No peer is assumed to be online.
+There is no central server: every node sends its own alerts, the voting
+rounds it opens and its own votes directly to each configured peer. No peer
+is assumed to be online.
 
 Delivery
 --------
@@ -12,9 +13,11 @@ Each message is POSTed to every peer concurrently. Per peer:
    (``backoff_initial_seconds`` doubled per retry, capped at
    ``backoff_max_seconds``, times a random factor in [0.5, 1]).
 2. A 2xx answer is final: ``inserted``/``updated`` count as delivered,
-   ``duplicate``/``stale`` mean the peer already had it (re-deliveries are safe).
+   ``duplicate``/``stale`` mean the peer already had it (or a version that
+   supersedes it); re-deliveries are safe.
 3. Other 4xx answers are final and not retried: ``409`` means the peer holds
-   a different version (``CONFLICT``); anything else is ``REJECTED``. Both are logged.
+   a different version or the voting round has closed (``CONFLICT``);
+   anything else is ``REJECTED``. Both are logged.
 4. If every attempt fails, the peer is marked offline and the message goes to
    a bounded per-peer **outbox**, retried by :meth:`PeerClient.flush_outbox`.
 
@@ -55,7 +58,7 @@ from fog_agent.communication.schemas import NODE_HEADER, AlertList, Communicatio
 from fog_agent.models.alerts import Alert
 from fog_agent.models.common import utc_now
 from fog_agent.models.node import NodeInfo, NodeStatus, PeerNode
-from fog_agent.models.votes import Vote
+from fog_agent.models.votes import Vote, VotingRound
 
 if TYPE_CHECKING:
     from fog_agent.config.settings import Settings
@@ -169,13 +172,13 @@ class PeerRegistry:
 
 
 class DeliveryStatus(StrEnum):
-    #: Stored by the peer (new, or a newer vote revision).
+    #: Stored by the peer.
     DELIVERED = "delivered"
-    #: The peer already had this message (or a newer vote).
+    #: The peer already had this message (or, for a round, one that supersedes it).
     DUPLICATE = "duplicate"
     #: The peer refused it (HTTP 4xx); not retried.
     REJECTED = "rejected"
-    #: The peer holds a different version of it (HTTP 409); not retried.
+    #: The peer holds a different version of it, or the round has closed (HTTP 409); not retried.
     CONFLICT = "conflict"
     #: The peer is unreachable; kept in the outbox for a later retry.
     QUEUED = "queued"
@@ -194,10 +197,9 @@ class Delivery:
 @dataclass(frozen=True, slots=True)
 class _Message:
     path: str
-    #: Identity in the outbox: a newer vote revision replaces an older one.
+    #: Identity in the outbox: queuing the same message twice keeps one copy.
     key: tuple[str, ...]
     payload: dict[str, Any]
-    revision: int = 0
     description: str = field(default="", compare=False)
 
 
@@ -206,7 +208,7 @@ class PeerUnavailableError(Exception):
 
 
 class PeerClient:
-    """Sends this node's alerts and votes to its peers and probes their health."""
+    """Sends this node's alerts, voting rounds and votes to its peers and probes their health."""
 
     def __init__(
         self,
@@ -274,12 +276,20 @@ class PeerClient:
                            description=f"alert {alert.alert_id}")
         return await self._broadcast(message)
 
+    async def broadcast_round(self, round_: VotingRound) -> dict[str, Delivery]:
+        """Announce a voting round this node opened to every peer."""
+        if round_.initiator_node_id != self.node_id:
+            raise ValueError("a node only announces the voting rounds it opened")
+        message = _Message("/rounds", ("round", round_.round_id), round_.model_dump(mode="json"),
+                           description=f"round {round_.round} on {round_.alert_id}")
+        return await self._broadcast(message)
+
     async def broadcast_vote(self, vote: Vote) -> dict[str, Delivery]:
         """Send this node's vote to every peer."""
         if vote.voter_node_id != self.node_id:
             raise ValueError("a node only sends its own votes")
-        message = _Message("/votes", ("vote", vote.alert_id), vote.model_dump(mode="json"), revision=vote.revision,
-                           description=f"vote on {vote.alert_id} (revision {vote.revision})")
+        message = _Message("/votes", ("vote", vote.vote_id), vote.model_dump(mode="json"),
+                           description=f"vote in round {vote.round} on {vote.alert_id}")
         return await self._broadcast(message)
 
     async def flush_outbox(self) -> dict[str, int]:
@@ -326,10 +336,8 @@ class PeerClient:
         if self.config.outbox_size == 0:
             return Delivery(node_id, DeliveryStatus.UNDELIVERED, attempts, detail)
         queue = self._outbox[node_id]
-        queued = queue.get(message.key)
-        if queued is None or message.revision >= queued.revision:
-            queue[message.key] = message
-            queue.move_to_end(message.key)
+        queue[message.key] = message
+        queue.move_to_end(message.key)
         while len(queue) > self.config.outbox_size:
             _, dropped = queue.popitem(last=False)
             logger.warning(

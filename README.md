@@ -8,8 +8,9 @@ alerts. **There is no central detection or decision server.** Every node keeps
 working on its own when its peers are unreachable.
 
 > The detection rules are simple heuristics for an initial prototype, not a
-> complete IDS. The voting protocol is not Byzantine fault tolerant. Its
-> limitations will be documented with the voting module.
+> complete IDS. The voting protocol is not Byzantine fault tolerant and
+> nodes can reach different results; its limitations are listed in
+> [docs/voting.md](docs/voting.md#limitations).
 
 ## Status
 
@@ -21,8 +22,8 @@ working on its own when its peers are unreachable.
 | 4 | Local rule-based detection (4 heuristic rules, correlation, cooldowns) | done |
 | 5 | Local SQLite storage (events, alerts, peer alerts, votes) | done |
 | 6 | Peer-to-peer API and client (retries, outbox, peer status), node runner | done |
-| 7 | Collaborative voting | planned |
-| 8 | Entry point, systemd template, deployment docs | planned |
+| 7 | Collaborative voting (rounds, quorum and majority, timeouts, no coordinator) | done |
+| 8 | Pipeline wiring in the runner, systemd template, deployment docs | planned |
 
 ## Nodes
 
@@ -48,12 +49,12 @@ fog_agent/
   detection/             heuristic rules and local detector (docs/detection.md)
   storage/               per-node SQLite database and repositories (docs/storage.md)
   communication/         node API, peer client, caller identity (docs/communication.md)
-  main.py                node runner: API + peer monitoring
-  voting/                collaborative voting              (milestone 7)
+  voting/                voting rounds, quorum/majority, local evaluation (docs/voting.md)
+  main.py                node runner: API, peer monitoring, voting maintenance
 configs/                 per-node example env files
 scripts/                 collector_preview.py (read-only look at collected records)
 tests/                   unit tests; tests/fixtures/ holds synthetic logs only
-docs/                    design notes (normalisation, detection, storage, communication)
+docs/                    design notes (normalisation, detection, storage, communication, voting)
 deployment/
 ```
 
@@ -93,6 +94,7 @@ precedence. See [.env.example](.env.example).
 | `ZEEK_LOGS` | no | `conn,dns,notice,weird` | names inside `ZEEK_LOG_PATH` (`conn` → `conn.log`) |
 | `DETECTION__<RULE>__<FIELD>` | no | see [docs/detection.md](docs/detection.md) | e.g. `DETECTION__REPEATED_CONNECTIONS__THRESHOLD=30` |
 | `COMMUNICATION__<FIELD>` | no | see [docs/communication.md](docs/communication.md) | retries, backoff, outbox, request limits |
+| `VOTING__<FIELD>` | no | see [docs/voting.md](docs/voting.md#configuration) | round timeout, quorum, majority; same values on every node |
 
 Startup fails with a clear error if the configuration is unsafe:
 
@@ -159,6 +161,22 @@ on any error, reads use a separate connection that sees committed data only
 and a peer that tries to change an alert it already sent is refused. See
 [docs/storage.md](docs/storage.md).
 
+## Collaborative voting
+
+Any node can open a voting round on an alert it holds; there is no
+coordinator. Every node except the alert's origin evaluates the alert
+against its own data and casts one vote (`confirm`, `reject` or `abstain`)
+with its evidence, and every node computes the result itself. A round needs
+a quorum of votes (by default a strict majority of the eligible nodes) and
+closes at its deadline (300 s) or once everyone has voted. Results are
+`provisional`, `quorum_reached`, `final` or `insufficient_participation`;
+only a final, confirmed result makes an alert a *collaboratively confirmed
+threat*. Duplicate votes count once, a node's second, different vote in a
+round is refused and excludes it, and an unreachable peer leads to
+insufficient participation followed by a new round, not to a guessed
+result. Rounds, votes and results are stored. See
+[docs/voting.md](docs/voting.md), including its limitations.
+
 ## Running a node
 
 Each node runs its own API, bound to its WireGuard address only:
@@ -168,12 +186,14 @@ Each node runs its own API, bound to its WireGuard address only:
 curl http://10.8.0.3:8800/health        # from the node itself or a peer; others get 403
 ```
 
-The node accepts alerts and votes from its peers only (identified by
-WireGuard address: each peer's `AllowedIPs` must be its own /32), sends its
-own with bounded retries, and keeps working when peers are offline. Messages
-for unreachable peers wait in an outbox. See
+The node accepts alerts, voting rounds and votes from its peers only
+(identified by WireGuard address: each peer's `AllowedIPs` must be its own
+/32), sends its own with bounded retries, and keeps working when peers are
+offline. Messages for unreachable peers wait in an outbox. It votes in its
+peers' rounds and closes rounds at their deadline. See
 [docs/communication.md](docs/communication.md) for host requirements and the
-security model.
+security model, and [docs/voting.md](docs/voting.md#trying-it) to open a
+round by hand (the detection pipeline is not wired into the runner yet).
 
 To look at what the collectors produce on a node (read-only, offsets kept in memory):
 

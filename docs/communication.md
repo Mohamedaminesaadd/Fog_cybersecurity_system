@@ -1,7 +1,8 @@
 # Peer-to-peer communication
 
 Every fog node runs its own FastAPI application. There is no central server:
-each node sends its own alerts and votes directly to every peer listed in
+each node sends its own alerts, the voting rounds it opens and its own votes
+directly to every peer listed in
 `PEER_NODES`, and no peer is assumed to be online.
 
 ```
@@ -18,7 +19,13 @@ FOG-01 10.8.0.1:8800  <──►  FOG-02 10.8.0.3:8800
 | `GET /nodes` | this node and every peer with status, last seen, last error | `200` |
 | `POST /alerts` | a peer submits an alert **it originated** | `201` inserted, `200` duplicate, `403`, `409`, `413`, `422`, `503` |
 | `GET /alerts?scope=local\|peer&since=&source_ip=&limit=` | own or received alerts, newest first | `200` |
-| `POST /votes` | a peer submits **its own** vote | `201` inserted, `200` updated/duplicate/stale, `403`, `409`, `422` |
+| `POST /rounds` | a peer announces a voting round **it opened** | `201` inserted, `200` duplicate/updated/stale, `403`, `409`, `422` |
+| `POST /votes` | a peer submits **its own** vote in a round | `201` inserted, `200` duplicate, `403` (e.g. the alert's origin voting), `409` (second vote in the round, or round closed), `422` |
+| `GET /rounds?alert_id=&limit=` | this node's own results for the rounds it knows | `200` |
+| `GET /rounds/{round_id}` | this node's result for one round, the votes behind it and any conflicting votes | `200`, `404` |
+| `POST /alerts/{alert_id}/rounds?timeout_seconds=` | **this node only**: open a voting round on an alert it holds | `201`, `403` from a peer, `404`, `409`, `422` |
+
+The voting endpoints and their rules are described in [voting.md](voting.md).
 
 Re-sending a message is always safe: duplicates are acknowledged with `200`
 and not stored twice. Bodies are validated by the same Pydantic models used
@@ -44,8 +51,8 @@ WireGuard binds each peer's tunnel address to its key, so a packet from
 `10.8.0.3` was sent with FOG-02's key. This holds **only if each peer's
 `AllowedIPs` is its own /32** on every node. On top of that:
 
-- a node may only submit alerts whose `origin_node_id` is itself, and votes
-  whose `voter_node_id` is itself;
+- a node may only submit alerts whose `origin_node_id` is itself, rounds
+  whose `initiator_node_id` is itself, and votes whose `voter_node_id` is itself;
 - the `X-FogShield-Node` header must match the address, if present;
 - `X-Forwarded-For` and other proxy headers are never trusted (`proxy_headers=False`).
 
@@ -60,17 +67,18 @@ not encrypted at the HTTP layer (WireGuard encrypts it in transit).
 
 ## Delivery to peers
 
-`PeerClient.broadcast_alert` / `broadcast_vote` contact all peers concurrently.
+`PeerClient.broadcast_alert` / `broadcast_round` / `broadcast_vote` contact all peers concurrently.
 
 1. **Timeouts**: `PEER_TIMEOUT_SECONDS` (3 s) for each request.
 2. **Retries**: up to `max_attempts` (3) for timeouts, connection errors,
    `5xx` and `429`, after a bounded exponential backoff with jitter: 0.5 s,
    1 s, ... capped at 5 s, each multiplied by a random factor in [0.5, 1].
 3. **Final answers** are not retried: `201`/`200` (delivered or already
-   known), `409` (the peer holds another version), other `4xx` (rejected).
+   known), `409` (the peer holds another version, or the round has closed),
+   other `4xx` (rejected).
 4. **Unreachable peers** are marked offline and messages for them go to a
-   per-peer **outbox** (1000 messages, oldest dropped first, newer vote
-   revisions replace older ones). An offline peer is not contacted again until
+   per-peer **outbox** (1000 messages, oldest dropped first; the same message
+   queued twice is kept once). An offline peer is not contacted again until
    its retry time: 5 s, doubling after each failure, up to 5 min. Messages for
    it are queued at once, so a dead peer never slows the node down.
 5. Every `health_check_interval_seconds` (15 s) the node probes its peers'
@@ -117,6 +125,6 @@ curl http://10.8.0.3:8800/health
 curl http://10.8.0.3:8800/nodes
 ```
 
-From any other address the API answers `403`. This runner starts the API and
-peer monitoring. The collection, detection and voting pipeline is wired in a
-later milestone.
+From any other address the API answers `403`. This runner starts the API,
+peer monitoring and the voting maintenance loop (see [voting.md](voting.md)).
+The collection → detection pipeline is wired in a later milestone.

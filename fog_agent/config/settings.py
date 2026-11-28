@@ -33,6 +33,7 @@ from fog_agent.communication.schemas import CommunicationConfig
 from fog_agent.detection.rules import DetectionConfig
 from fog_agent.models.common import NodeId
 from fog_agent.models.node import PeerNode
+from fog_agent.voting.voting_engine import VotingConfig
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
@@ -138,6 +139,11 @@ class Settings(BaseSettings):
     # Peer communication -----------------------------------------------------------
     #: Retries, backoff, outbox and request limits, e.g. ``COMMUNICATION__MAX_ATTEMPTS=5``.
     communication: CommunicationConfig = Field(default_factory=CommunicationConfig)
+
+    # Collaborative voting ---------------------------------------------------------
+    #: Round timeout, quorum and majority, e.g. ``VOTING__ROUND_TIMEOUT_SECONDS=600``.
+    #: Every node should use the same values (see docs/voting.md).
+    voting: VotingConfig = Field(default_factory=VotingConfig)
 
     @field_validator("peer_nodes", mode="before")
     @classmethod

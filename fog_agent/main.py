@@ -1,15 +1,19 @@
-"""Run a FogShield node: its API and the monitoring of its peers.
+"""Run a FogShield node: its API, the monitoring of its peers, and collaborative voting.
 
     python -m fog_agent.main --env-file configs/fog-02.env
 
 The API listens on ``NODE_IP:API_PORT`` only (the WireGuard address, never
-``0.0.0.0``). In the background the node probes its peers' health and
-retries messages queued for unreachable peers. The node keeps running when
-some or all peers are offline.
+``0.0.0.0``). In the background the node probes its peers' health, retries
+messages queued for unreachable peers, and runs its part of collaborative
+voting: it votes in the rounds its peers open, closes rounds at their
+deadline and reopens its own alerts' rounds after insufficient participation.
+The node keeps running when some or all peers are offline.
 
-Wiring of the collection → normalisation → detection pipeline and of voting
-into this runner comes in a later milestone; the components exist and are
-tested on their own.
+Wiring of the collection → normalisation → detection pipeline into this
+runner (so that new local alerts are broadcast and put to a vote
+automatically) comes in a later milestone; the components exist and are
+tested on their own. Until then a round can be opened on the node itself with
+``POST /alerts/{alert_id}/rounds``.
 """
 
 from __future__ import annotations
@@ -55,9 +59,11 @@ async def run_node(
     database = await Database.from_settings(settings)
     registry = PeerRegistry.from_settings(settings)
     client = PeerClient.from_settings(settings, registry)
-    app = create_app(NodeContext.create(settings, database, registry, peer_client=client))
+    context = NodeContext.create(settings, database, registry, peer_client=client)
+    app = create_app(context)
     server = uvicorn.Server(server_config(app, settings))
     monitor = asyncio.create_task(monitor_peers(client, settings.communication.health_check_interval_seconds))
+    voting = asyncio.create_task(context.voting.run())
 
     async def stop_when_asked() -> None:
         if stop is not None:
@@ -74,7 +80,7 @@ async def run_node(
     try:
         await server.serve(sockets=sockets)
     finally:
-        for task in (monitor, stopper):
+        for task in (monitor, voting, stopper):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
@@ -84,7 +90,7 @@ async def run_node(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run a FogShield fog node (API and peer monitoring).")
+    parser = argparse.ArgumentParser(description="Run a FogShield fog node (API, peer monitoring, voting).")
     parser.add_argument("--env-file", type=Path, help="node configuration file, e.g. configs/fog-02.env")
     args = parser.parse_args(argv)
     try:
