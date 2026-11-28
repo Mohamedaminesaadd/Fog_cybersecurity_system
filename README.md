@@ -19,8 +19,8 @@ working on its own when its peers are unreachable.
 | 2 | Suricata and Zeek collectors (incremental, rotation-safe, read-only), structured logging | done |
 | 3 | Event normalisation (explicit, documented field mappings) | done |
 | 4 | Local rule-based detection (4 heuristic rules, correlation, cooldowns) | done |
-| 5 | SQLite storage | planned |
-| 6 | Inter-node FastAPI service and peer client | planned |
+| 5 | Local SQLite storage (events, alerts, peer alerts, votes) | done |
+| 6 | Peer-to-peer API and client (retries, outbox, peer status), node runner | done |
 | 7 | Collaborative voting | planned |
 | 8 | Entry point, systemd template, deployment docs | planned |
 
@@ -46,13 +46,14 @@ fog_agent/
   collectors/            base.py (tailing, offsets), Suricata EVE and Zeek TSV readers
   normalization/         SourceRecord -> SecurityEvent (mappings: docs/normalization.md)
   detection/             heuristic rules and local detector (docs/detection.md)
-  storage/               SQLite persistence                (milestone 5)
-  communication/         FastAPI app and peer client       (milestone 6)
+  storage/               per-node SQLite database and repositories (docs/storage.md)
+  communication/         node API, peer client, caller identity (docs/communication.md)
+  main.py                node runner: API + peer monitoring
   voting/                collaborative voting              (milestone 7)
 configs/                 per-node example env files
 scripts/                 collector_preview.py (read-only look at collected records)
 tests/                   unit tests; tests/fixtures/ holds synthetic logs only
-docs/                    design notes (normalisation mappings, detection rules)
+docs/                    design notes (normalisation, detection, storage, communication)
 deployment/
 ```
 
@@ -91,6 +92,7 @@ precedence. See [.env.example](.env.example).
 | `SURICATA_EVENT_TYPES` | no | `alert,dns,flow,http,tls,anomaly` | other EVE types are skipped |
 | `ZEEK_LOGS` | no | `conn,dns,notice,weird` | names inside `ZEEK_LOG_PATH` (`conn` → `conn.log`) |
 | `DETECTION__<RULE>__<FIELD>` | no | see [docs/detection.md](docs/detection.md) | e.g. `DETECTION__REPEATED_CONNECTIONS__THRESHOLD=30` |
+| `COMMUNICATION__<FIELD>` | no | see [docs/communication.md](docs/communication.md) | retries, backoff, outbox, request limits |
 
 Startup fails with a clear error if the configuration is unsafe:
 
@@ -146,6 +148,32 @@ Alerts distinguish *observed suspicious activity* from a *locally detected
 threat*. A *collaboratively confirmed threat* can only result from peer votes;
 a node cannot claim it for its own alert. These heuristics are not a complete
 IDS.
+
+## Local storage
+
+Each node keeps its own SQLite database at `DATABASE_PATH` (created with
+mode `0600`), bound to its `NODE_ID`. It has four tables: `events`, `alerts`,
+`peer_alerts` and `votes`. Writes are serialised transactions that roll back
+on any error, reads use a separate connection that sees committed data only
+(WAL), and the first stored version of anything wins: duplicates are dropped
+and a peer that tries to change an alert it already sent is refused. See
+[docs/storage.md](docs/storage.md).
+
+## Running a node
+
+Each node runs its own API, bound to its WireGuard address only:
+
+```bash
+.venv/bin/python -m fog_agent.main --env-file configs/fog-02.env
+curl http://10.8.0.3:8800/health        # from the node itself or a peer; others get 403
+```
+
+The node accepts alerts and votes from its peers only (identified by
+WireGuard address: each peer's `AllowedIPs` must be its own /32), sends its
+own with bounded retries, and keeps working when peers are offline. Messages
+for unreachable peers wait in an outbox. See
+[docs/communication.md](docs/communication.md) for host requirements and the
+security model.
 
 To look at what the collectors produce on a node (read-only, offsets kept in memory):
 

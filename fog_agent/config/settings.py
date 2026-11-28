@@ -29,6 +29,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from fog_agent.collectors.suricata_collector import DEFAULT_SURICATA_EVENT_TYPES
 from fog_agent.collectors.zeek_collector import DEFAULT_ZEEK_LOGS
+from fog_agent.communication.schemas import CommunicationConfig
 from fog_agent.detection.rules import DetectionConfig
 from fog_agent.models.common import NodeId
 from fog_agent.models.node import PeerNode
@@ -133,6 +134,10 @@ class Settings(BaseSettings):
     #: Rule thresholds, windows and cooldowns. Override single values with
     #: ``DETECTION__<RULE>__<FIELD>``, e.g. ``DETECTION__REPEATED_CONNECTIONS__THRESHOLD=30``.
     detection: DetectionConfig = Field(default_factory=DetectionConfig)
+
+    # Peer communication -----------------------------------------------------------
+    #: Retries, backoff, outbox and request limits, e.g. ``COMMUNICATION__MAX_ATTEMPTS=5``.
+    communication: CommunicationConfig = Field(default_factory=CommunicationConfig)
 
     @field_validator("peer_nodes", mode="before")
     @classmethod
