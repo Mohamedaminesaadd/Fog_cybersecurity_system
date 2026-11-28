@@ -11,10 +11,11 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, IPvAnyAddress, JsonValue, field_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 from fog_agent.models.common import (
     HexDigest,
+    IPAddress,
     NodeId,
     Port,
     Protocol,
@@ -24,6 +25,7 @@ from fog_agent.models.common import (
     canonical_json,
     stable_hash,
 )
+from fog_agent.models.votes import TallyOutcome, VoteTally
 
 #: Upper bound on the canonical JSON size of ``Alert.evidence``.
 MAX_EVIDENCE_BYTES = 16 * 1024
@@ -40,6 +42,28 @@ class AlertCategory(StrEnum):
     IDS_SIGNATURE = "ids_signature"
     TRAFFIC_ANOMALY = "traffic_anomaly"
     OTHER = "other"
+
+
+class AlertAssessment(StrEnum):
+    """How well an alert is substantiated. None of these levels is proof of an attack.
+
+    The levels are ordered: a later one is better supported than an earlier one.
+    """
+
+    #: A heuristic matched. The activity is suspicious but weakly supported and
+    #: has a plausible benign explanation.
+    OBSERVED = "observed_suspicious_activity"
+    #: This node alone has strong evidence: high confidence, repeated, or
+    #: corroborated by several independent local indicators.
+    LOCALLY_DETECTED = "locally_detected_threat"
+    #: Peer nodes voted to confirm the alert. This level is never stated by an
+    #: alert itself: it is derived from a :class:`VoteTally` (see
+    #: :func:`effective_assessment`), so no single node can claim it.
+    COLLABORATIVELY_CONFIRMED = "collaboratively_confirmed_threat"
+
+    @property
+    def rank(self) -> int:
+        return list(type(self)).index(self)
 
 
 def compute_alert_id(origin_node_id: str, rule_id: str, dedup_key: str) -> str:
@@ -63,11 +87,19 @@ class Alert(BaseModel):
     rule_id: RuleId
     category: AlertCategory
     severity: Severity
+    #: The origin node's own assessment: observed or locally detected, never confirmed.
+    assessment: AlertAssessment
+    #: Heuristic confidence in [0, 1] that the activity is malicious. Not a probability.
+    confidence: Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)]
     title: Annotated[str, Field(min_length=1, max_length=200)]
     description: Annotated[str, Field(max_length=2000)] = ""
+    #: When the detector raised the alert (wall clock of the origin node).
     created_at: UtcDatetime
-    source_ip: IPvAnyAddress | None = None
-    destination_ip: IPvAnyAddress | None = None
+    #: Event-time span of the evidence behind the alert.
+    first_seen: UtcDatetime
+    last_seen: UtcDatetime
+    source_ip: IPAddress | None = None
+    destination_ip: IPAddress | None = None
     destination_port: Port | None = None
     protocol: Protocol | None = None
     #: Identifiers of the origin node's local events that triggered the alert.
@@ -83,3 +115,31 @@ class Alert(BaseModel):
         if size > MAX_EVIDENCE_BYTES:
             raise ValueError(f"evidence is {size} bytes; the limit is {MAX_EVIDENCE_BYTES}")
         return value
+
+    @field_validator("assessment")
+    @classmethod
+    def _not_self_confirmed(cls, value: AlertAssessment) -> AlertAssessment:
+        if value is AlertAssessment.COLLABORATIVELY_CONFIRMED:
+            raise ValueError("an alert cannot claim collaborative confirmation; only peer votes establish it")
+        return value
+
+    @model_validator(mode="after")
+    def _ordered_time_span(self) -> Alert:
+        if self.first_seen > self.last_seen:
+            raise ValueError("first_seen is after last_seen")
+        return self
+
+
+def effective_assessment(alert: Alert, tally: VoteTally | None = None) -> AlertAssessment:
+    """Current standing of ``alert``: its own assessment, upgraded only by a confirming tally.
+
+    A rejected or inconclusive tally leaves the origin node's assessment as it
+    is; consumers should show the tally outcome next to it.
+    """
+    if tally is None:
+        return alert.assessment
+    if tally.alert_id != alert.alert_id:
+        raise ValueError("the tally is for a different alert")
+    if tally.outcome is TallyOutcome.CONFIRMED:
+        return AlertAssessment.COLLABORATIVELY_CONFIRMED
+    return alert.assessment

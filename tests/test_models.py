@@ -128,6 +128,32 @@ def test_invalid_addresses_and_ports_are_rejected(field_value):
         make_event(**field_value)
 
 
+@pytest.mark.parametrize("value", [12345, b"\x0a\x08\x00\x01", 3.5, True])
+def test_ip_addresses_must_be_text_never_numbers_or_bytes(value):
+    # Pydantic alone would turn 12345 into 0.0.48.57: an address nobody reported.
+    with pytest.raises(ValidationError, match="must be a string"):
+        make_event(source_ip=value)
+    with pytest.raises(ValidationError, match="must be a string"):
+        make_alert(destination_ip=value)
+    with pytest.raises(ValidationError, match="must be a string"):
+        PeerNode(node_id="FOG-02", address=value, port=8800)
+
+
+@pytest.mark.parametrize("value", [True, "80", 80.0])
+def test_ports_must_be_real_integers(value):
+    with pytest.raises(ValidationError):
+        make_event(destination_port=value)
+    with pytest.raises(ValidationError):
+        make_alert(destination_port=value)
+
+
+def test_severity_is_none_when_the_sensor_reports_none():
+    assert make_event(severity=None).severity is None
+    # severity omitted entirely
+    event = SecurityEvent(node_id="FOG-01", timestamp=T0, source="zeek", event_type="zeek.conn", raw_event={})
+    assert event.severity is None
+
+
 def test_protocol_is_normalised_to_lower_case():
     assert make_event(protocol=" TCP ").protocol == "tcp"
 

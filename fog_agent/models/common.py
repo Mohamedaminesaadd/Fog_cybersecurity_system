@@ -11,13 +11,22 @@ import hashlib
 import json
 from datetime import UTC, datetime
 from enum import StrEnum
+from ipaddress import IPv4Address, IPv6Address
 from typing import Annotated, Any
 
-from pydantic import AfterValidator, AwareDatetime, BeforeValidator, Field, StringConstraints
+from pydantic import AfterValidator, AwareDatetime, BeforeValidator, Field, IPvAnyAddress, StringConstraints
 
 
 def _strip_lower(value: Any) -> Any:
     return value.strip().lower() if isinstance(value, str) else value
+
+
+def _require_address_text(value: Any) -> Any:
+    # Pydantic's IPvAnyAddress would turn the integer 12345 into 0.0.48.57 (and
+    # accept packed bytes): an address nobody reported. Only text is accepted.
+    if not isinstance(value, str | IPv4Address | IPv6Address):
+        raise ValueError(f"IP address must be a string, not {type(value).__name__}")
+    return value
 
 
 def _to_utc(value: datetime) -> datetime:
@@ -44,8 +53,12 @@ Protocol = Annotated[
     StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$"),
 ]
 
+#: IPv4 or IPv6 address, given as text (numbers and bytes are refused).
+IPAddress = Annotated[IPvAnyAddress, BeforeValidator(_require_address_text)]
+
 #: TCP/UDP port. ICMP type/code values reported in port fields also fit this range.
-Port = Annotated[int, Field(ge=0, le=65535)]
+#: Strict: ``True``, ``"80"`` and ``80.0`` are refused rather than coerced.
+Port = Annotated[int, Field(ge=0, le=65535, strict=True)]
 
 #: Timezone-aware timestamp, normalised to UTC. Naive datetimes are rejected,
 #: because guessing a timezone silently corrupts cross-node correlation.

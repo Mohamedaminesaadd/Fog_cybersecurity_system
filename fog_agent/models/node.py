@@ -6,9 +6,9 @@ from enum import StrEnum
 from ipaddress import IPv6Address, ip_address
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, IPvAnyAddress
+from pydantic import BaseModel, ConfigDict, Field
 
-from fog_agent.models.common import NodeId, UtcDatetime
+from fog_agent.models.common import IPAddress, NodeId, UtcDatetime
 
 #: Port a peer's API listens on.
 PeerPort = Annotated[int, Field(ge=1, le=65535)]
@@ -20,7 +20,7 @@ class PeerNode(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     node_id: NodeId
-    address: IPvAnyAddress
+    address: IPAddress
     port: PeerPort
 
     @property
@@ -73,7 +73,7 @@ class NodeInfo(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     node_id: NodeId
-    address: IPvAnyAddress
+    address: IPAddress
     port: PeerPort
     is_self: bool
     status: NodeStatus = NodeStatus.UNKNOWN

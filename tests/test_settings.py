@@ -224,6 +224,50 @@ def test_peer_endpoints_must_be_unique(settings_from_env):
         settings_from_env(PEER_NODES="FOG-02@10.8.0.3:8800,FOG-03@10.8.0.3:8800")
 
 
+# --- Collection settings ----------------------------------------------------------
+
+
+def test_collection_settings_defaults(settings_from_env):
+    settings = settings_from_env()
+
+    assert settings.checkpoint_path == Path("/var/lib/fogshield/collector_offsets.json")
+    assert settings.collector_start_position == "end"
+    assert settings.collector_poll_interval == 1.0
+    assert settings.suricata_event_types == ["alert", "dns", "flow", "http", "tls", "anomaly"]
+    assert settings.zeek_logs == ["conn", "dns", "notice", "weird"]
+
+
+def test_collection_lists_accept_comma_separated_or_json(settings_from_env):
+    settings = settings_from_env(
+        SURICATA_EVENT_TYPES=" alert , dns ,",
+        ZEEK_LOGS='["conn", "weird"]',
+        COLLECTOR_START_POSITION="BEGINNING",
+    )
+
+    assert settings.suricata_event_types == ["alert", "dns"]
+    assert settings.zeek_logs == ["conn", "weird"]
+    assert settings.collector_start_position == "beginning"
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("ZEEK_LOGS", "../../etc/passwd"),  # would escape ZEEK_LOG_PATH
+        ("ZEEK_LOGS", "conn.log"),
+        ("ZEEK_LOGS", "conn,dns,conn"),  # would read the same file twice
+        ("ZEEK_LOGS", "[]"),
+        ("SURICATA_EVENT_TYPES", "alert;dns"),
+        ("SURICATA_EVENT_TYPES", "alert,alert"),
+        ("COLLECTOR_START_POSITION", "middle"),
+        ("COLLECTOR_POLL_INTERVAL", "0"),
+        ("COLLECTOR_POLL_INTERVAL", "61"),
+    ],
+)
+def test_invalid_collection_settings_are_rejected(settings_from_env, name, value):
+    with pytest.raises(ValidationError, match=name.lower()):
+        settings_from_env(**{name: value})
+
+
 # --- Shipped example configuration ------------------------------------------------
 
 

@@ -1,0 +1,12 @@
+#separator \x09
+#set_separator	,
+#empty_field	(empty)
+#unset_field	-
+#path	conn
+#open	2026-11-28-14-00-00
+#fields	ts	uid	id.orig_h	id.orig_p	id.resp_h	id.resp_p	proto	service	duration	orig_bytes	resp_bytes	conn_state	local_orig	local_resp	missed_bytes	history	orig_pkts	orig_ip_bytes	resp_pkts	resp_ip_bytes	tunnel_parents
+#types	time	string	addr	port	addr	port	enum	string	interval	count	count	string	bool	bool	count	string	count	count	count	count	set[string]
+1795874700.123456	CSynth0001	203.0.113.10	51515	10.8.0.1	22	tcp	ssh	1.502000	2120	3400	SF	F	T	0	ShAdDaFf	20	3160	18	4340	(empty)
+1795874701.000001	CSynth0002	203.0.113.10	51516	10.8.0.1	22	tcp	-	-	-	-	S0	F	T	0	S	1	60	0	0	(empty)
+1795874702.500000	CSynth0003	10.8.0.3	0	10.8.0.1	0	unknown_transport	-	-	-	-	OTH	T	T	0	-	1	40	0	0	CSynthTun01,CSynthTun02
+#close	2026-11-28-15-00-00

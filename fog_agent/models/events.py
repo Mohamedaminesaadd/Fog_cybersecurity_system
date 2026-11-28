@@ -13,7 +13,6 @@ from typing import Annotated, Any
 from pydantic import (
     BaseModel,
     ConfigDict,
-    IPvAnyAddress,
     JsonValue,
     StringConstraints,
     model_validator,
@@ -21,6 +20,7 @@ from pydantic import (
 
 from fog_agent.models.common import (
     HexDigest,
+    IPAddress,
     NodeId,
     Port,
     Protocol,
@@ -61,7 +61,12 @@ def compute_event_id(node_id: str, source: str | EventSource, raw_event: Any) ->
 
 
 class SecurityEvent(BaseModel):
-    """A normalised security event observed locally by one fog node."""
+    """A normalised security event observed locally by one fog node.
+
+    Network fields and ``severity`` are ``None`` when the sensor did not
+    report them; they are never filled with guessed values. Only Suricata
+    alerts carry a sensor severity (see ``fog_agent.normalization``).
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -70,12 +75,12 @@ class SecurityEvent(BaseModel):
     timestamp: UtcDatetime
     source: EventSource
     event_type: EventType
-    source_ip: IPvAnyAddress | None = None
-    destination_ip: IPvAnyAddress | None = None
+    source_ip: IPAddress | None = None
+    destination_ip: IPAddress | None = None
     source_port: Port | None = None
     destination_port: Port | None = None
     protocol: Protocol | None = None
-    severity: Severity
+    severity: Severity | None = None
     raw_event: dict[str, JsonValue]
 
     @model_validator(mode="before")

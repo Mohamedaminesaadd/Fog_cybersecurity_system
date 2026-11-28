@@ -1,0 +1,10 @@
+#separator \x09
+#set_separator	,
+#empty_field	(empty)
+#unset_field	-
+#path	notice
+#open	2026-11-28-14-00-00
+#fields	ts	uid	id.orig_h	id.orig_p	id.resp_h	id.resp_p	proto	note	msg	sub	src	dst	p	n	peer_descr	actions	suppress_for
+#types	time	string	addr	port	addr	port	enum	enum	string	string	addr	addr	port	count	string	set[enum]	interval
+1795874704.000000	-	-	-	-	-	-	Scan::Port_Scan	203.0.113.10 scanned at least 15 unique ports of host 10.8.0.1 in 0m2s	local	203.0.113.10	10.8.0.1	-	-	zeek	Notice::ACTION_LOG	3600.000000
+#close	2026-11-28-15-00-00

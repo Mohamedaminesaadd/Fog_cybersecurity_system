@@ -16,13 +16,13 @@ working on its own when its peers are unreachable.
 | Milestone | Scope | State |
 |---|---|---|
 | 1 | Project structure, configuration, Pydantic models, tests | done |
-| 2 | Suricata and Zeek collectors (incremental, rotation-safe, read-only) | planned |
-| 3 | Event normalisation | planned |
+| 2 | Suricata and Zeek collectors (incremental, rotation-safe, read-only), structured logging | done |
+| 3 | Event normalisation (explicit, documented field mappings) | done |
 | 4 | Local rule-based detection | planned |
 | 5 | SQLite storage | planned |
 | 6 | Inter-node FastAPI service and peer client | planned |
 | 7 | Collaborative voting | planned |
-| 8 | Entry point, structured logging, systemd template, deployment docs | planned |
+| 8 | Entry point, systemd template, deployment docs | planned |
 
 ## Nodes
 
@@ -42,15 +42,18 @@ a consistent full mesh, so extend `NODE_CONFIGS` in `tests/test_settings.py` too
 fog_agent/
   config/settings.py     environment-based configuration and its safety checks
   models/                Pydantic models: events, alerts, votes, node, shared types
-  collectors/            Suricata / Zeek readers           (milestone 2)
-  normalization/         raw record -> SecurityEvent       (milestone 3)
+  logging_config.py      JSON-lines structured logging
+  collectors/            base.py (tailing, offsets), Suricata EVE and Zeek TSV readers
+  normalization/         SourceRecord -> SecurityEvent (mappings: docs/normalization.md)
   detection/             local rules                       (milestone 4)
   storage/               SQLite persistence                (milestone 5)
   communication/         FastAPI app and peer client       (milestone 6)
   voting/                collaborative voting              (milestone 7)
 configs/                 per-node example env files
-tests/                   unit tests (synthetic data only)
-docs/  deployment/  scripts/
+scripts/                 collector_preview.py (read-only look at collected records)
+tests/                   unit tests; tests/fixtures/ holds synthetic logs only
+docs/                    design notes (normalisation mappings)
+deployment/
 ```
 
 ## Development setup
@@ -82,6 +85,11 @@ precedence. See [.env.example](.env.example).
 | `PEER_TIMEOUT_SECONDS` | no | `3.0` | per request, max 60 |
 | `LOG_LEVEL` | no | `INFO` | |
 | `MONITORED_INTERFACE` | no | none | informational only; the agent never captures traffic |
+| `CHECKPOINT_PATH` | no | `/var/lib/fogshield/collector_offsets.json` | saved read offsets |
+| `COLLECTOR_START_POSITION` | no | `end` | first run only: `end` skips the backlog, `beginning` imports it |
+| `COLLECTOR_POLL_INTERVAL` | no | `1.0` | seconds, max 60 |
+| `SURICATA_EVENT_TYPES` | no | `alert,dns,flow,http,tls,anomaly` | other EVE types are skipped |
+| `ZEEK_LOGS` | no | `conn,dns,notice,weird` | names inside `ZEEK_LOG_PATH` (`conn` → `conn.log`) |
 
 Startup fails with a clear error if the configuration is unsafe:
 
@@ -92,3 +100,39 @@ Startup fails with a clear error if the configuration is unsafe:
 
 Loopback addresses are allowed so several nodes can run on one machine for
 development.
+
+## Collectors
+
+`SuricataCollector` reads `eve.json` (JSON lines) and `ZeekCollector` reads
+Zeek's ASCII logs, using each file's own `#separator`, `#fields`, `#types`,
+`#unset_field` and `#empty_field` metadata (no fixed column positions). Both
+yield `SourceRecord`s holding the sensor's original fields; normalisation into
+`SecurityEvent` happens later.
+
+- **Read-only**: logs are opened `O_RDONLY`; nothing is ever written, truncated or deleted.
+- **Bounded memory**: 64 KiB reads, at most 1000 lines per file per batch, lines over 1 MiB skipped.
+- **Incomplete lines** are held until the sensor finishes writing them.
+- **Rotation** (rename + new file): the old file is read to its end, then the new one from the start.
+- **Truncation** (copytruncate): detected by size and by a hash of the first kilobyte; reading restarts.
+- **Offsets** are saved to `CHECKPOINT_PATH` after each processed batch (atomic file replace).
+  Delivery is *at-least-once*: a crash between processing and saving replays that batch,
+  which storage drops as duplicates via content-hash event IDs.
+- **Malformed lines** are counted, logged (first 20 at WARNING) and skipped.
+
+Limitations: changes are detected by polling (`COLLECTOR_POLL_INTERVAL`), not
+inotify. A file rotated *and compressed or moved elsewhere* while the agent is
+stopped cannot be resumed, so its unread tail is lost.
+
+## Normalisation
+
+`EventNormalizer` maps each record to a `SecurityEvent` using explicit
+per-source tables, documented in [docs/normalization.md](docs/normalization.md).
+Missing values stay `None` (no IP, port, timestamp or severity is ever
+guessed), invalid ones reject the whole record, and `event_id` is a content
+hash so re-read records are recognised as duplicates.
+
+To look at what the collectors produce on a node (read-only, offsets kept in memory):
+
+```bash
+sudo -u fogshield .venv/bin/python scripts/collector_preview.py --env-file configs/fog-02.env --follow
+```

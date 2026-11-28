@@ -27,10 +27,36 @@ from typing import Annotated, Any, Literal
 from pydantic import Field, IPvAnyAddress, StringConstraints, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from fog_agent.collectors.suricata_collector import DEFAULT_SURICATA_EVENT_TYPES
+from fog_agent.collectors.zeek_collector import DEFAULT_ZEEK_LOGS
 from fog_agent.models.common import NodeId
 from fog_agent.models.node import PeerNode
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+
+#: A Suricata event type or Zeek log name. Restricted to a safe character set
+#: because Zeek names become file names (``conn`` -> ``conn.log``): no ``/`` or ``..``.
+LogName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,32}$")]
+
+
+def _split_names(value: Any) -> Any:
+    """Accept ``a,b,c`` or a JSON list for list-valued settings."""
+    if not isinstance(value, str):
+        return value
+    value = value.strip()
+    if value.startswith("["):
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"looks like JSON but is invalid: {exc}") from None
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def _require_unique(values: list[str]) -> list[str]:
+    duplicates = sorted({v for v in values if values.count(v) > 1})
+    if duplicates:
+        raise ValueError(f"listed more than once: {', '.join(duplicates)}")
+    return values
 
 
 def ensure_private_address(address: IPv4Address | IPv6Address, label: str) -> None:
@@ -83,6 +109,23 @@ class Settings(BaseSettings):
         Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:-]{1,15}$")] | None
     ) = None
 
+    # Collection ---------------------------------------------------------------
+    #: Saved read offsets of every collected log file. Must be writable by the agent.
+    checkpoint_path: Path = Path("/var/lib/fogshield/collector_offsets.json")
+    #: Where to start in a log file seen for the first time with no saved offset.
+    #: ``end`` avoids importing a large backlog on first deployment. Files that
+    #: appear later (after rotation, or created after startup) are always read
+    #: from the beginning.
+    collector_start_position: Literal["end", "beginning"] = "end"
+    #: How often idle collectors check their files for new lines.
+    collector_poll_interval: Annotated[float, Field(gt=0, le=60)] = 1.0
+    #: Suricata EVE event types to collect, e.g. ``alert,dns,flow``.
+    suricata_event_types: Annotated[list[LogName], NoDecode, Field(min_length=1)] = list(
+        DEFAULT_SURICATA_EVENT_TYPES
+    )
+    #: Zeek logs to collect, as names inside ZEEK_LOG_PATH: ``conn`` reads ``conn.log``.
+    zeek_logs: Annotated[list[LogName], NoDecode, Field(min_length=1)] = list(DEFAULT_ZEEK_LOGS)
+
     @field_validator("peer_nodes", mode="before")
     @classmethod
     def _parse_peer_nodes(cls, value: Any) -> Any:
@@ -102,6 +145,21 @@ class Settings(BaseSettings):
     @classmethod
     def _upper_log_level(cls, value: Any) -> Any:
         return value.strip().upper() if isinstance(value, str) else value
+
+    @field_validator("collector_start_position", mode="before")
+    @classmethod
+    def _lower_start_position(cls, value: Any) -> Any:
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("suricata_event_types", "zeek_logs", mode="before")
+    @classmethod
+    def _parse_name_lists(cls, value: Any) -> Any:
+        return _split_names(value)
+
+    @field_validator("suricata_event_types", "zeek_logs")
+    @classmethod
+    def _unique_names(cls, value: list[str]) -> list[str]:
+        return _require_unique(value)
 
     @model_validator(mode="after")
     def _check_network_layout(self) -> Settings:
