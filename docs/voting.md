@@ -58,9 +58,9 @@ The initiator votes if it is eligible.
 
 ## A round, step by step
 
-1. **Open.** A node opens round *n* on an alert it holds
-   (`VotingEngine.open_round`, or `POST /alerts/{alert_id}/rounds` on the
-   node itself). If it is the alert's origin it first re-sends the alert, so
+1. **Open.** A node opens round *n* on an alert it holds. A running node
+   does it for each new alert of its own (`VOTING__OPEN_ROUNDS_FOR_LOCAL_ALERTS`);
+   an operator can also call `POST /alerts/{alert_id}/rounds` on the node itself. If it is the alert's origin it first re-sends the alert, so
    that voters have it. It then announces the round to every peer. The round
    closes `round_timeout_seconds` (300 s) later.
 2. **Vote.** Every eligible node that holds the alert evaluates it against
@@ -172,7 +172,9 @@ restarted node finds it in its database instead of casting a new one.
 
 The default `LocalEvidenceEvaluator` compares the alert with the node's own
 data, over the alert's evidence span widened by `evidence_window_seconds`
-(15 min) on each side:
+(15 min) on each side. Both sides use event time (when the activity
+happened), not detection time, so an alert detected late, e.g. while
+importing a backlog, still corroborates:
 
 | This node | Vote |
 |---|---|
@@ -206,14 +208,16 @@ records is not implemented yet.
 | `VOTING__REOPEN_ON_INSUFFICIENT_PARTICIPATION` | `true` | the origin opens a new round after insufficient participation |
 | `VOTING__EVIDENCE_WINDOW_SECONDS` | `900` | how far around the alert a voter looks for its own evidence |
 | `VOTING__MAINTENANCE_INTERVAL_SECONDS` | `5` | how often deadlines and pending votes are checked |
+| `VOTING__OPEN_ROUNDS_FOR_LOCAL_ALERTS` | `true` | the running node puts each new local alert to a vote (otherwise it only shares it) |
 
 **All nodes should use the same values.** Each node applies its own
 configuration to the results it computes.
 
 ## Trying it
 
-On FOG-02, for an alert stored in its database, open a round from the node
-itself (peers get `403`), then look at each node's result:
+A running node puts its new alerts to a vote by itself. To open a round by
+hand on an alert stored on FOG-02 (from the node itself; peers get `403`),
+then look at each node's result:
 
 ```bash
 curl -X POST http://10.8.0.3:8800/alerts/<alert_id>/rounds
@@ -221,8 +225,6 @@ curl http://10.8.0.3:8800/rounds?alert_id=<alert_id>     # FOG-02's result
 curl http://10.8.0.1:8800/rounds/<round_id>              # FOG-01's own result and votes
 ```
 
-Until the detection pipeline is wired into the runner (next milestone),
-alerts are not raised and put to a vote automatically.
 
 ## Limitations
 

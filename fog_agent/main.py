@@ -1,52 +1,43 @@
-"""Run a FogShield node: its API, the monitoring of its peers, and collaborative voting.
+"""Command-line entry point of a FogShield node.
 
     python -m fog_agent.main --env-file configs/fog-02.env
 
-The API listens on ``NODE_IP:API_PORT`` only (the WireGuard address, never
-``0.0.0.0``). In the background the node probes its peers' health, retries
-messages queued for unreachable peers, and runs its part of collaborative
-voting: it votes in the rounds its peers open, closes rounds at their
-deadline and reopens its own alerts' rounds after insufficient participation.
-The node keeps running when some or all peers are offline.
+Every fog node runs this same program with its own configuration; there is
+no central orchestrator. The node (:class:`fog_agent.node.FogNode`) collects
+its Suricata and Zeek logs, normalises and stores the events, detects
+threats locally, shares its alerts with its peers and takes part in their
+votes. Its API listens on ``NODE_IP:API_PORT`` only (the WireGuard address,
+never ``0.0.0.0``). It keeps detecting when some or all peers are offline.
 
-Wiring of the collection → normalisation → detection pipeline into this
-runner (so that new local alerts are broadcast and put to a vote
-automatically) comes in a later milestone; the components exist and are
-tested on their own. Until then a round can be opened on the node itself with
-``POST /alerts/{alert_id}/rounds``.
+SIGTERM (``systemctl stop``) and SIGINT (Ctrl+C) stop the node gracefully:
+collectors finish their batch, offsets are saved and the database is closed.
+
+Exit codes: 0 after a requested stop, 1 if the node could not start or had
+to stop (storage, API socket), 2 if the configuration is invalid.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import contextlib
 import logging
+import signal
 import socket
 import sys
 from pathlib import Path
 
-import uvicorn
 from pydantic import ValidationError
 
-from fog_agent import __version__
-from fog_agent.communication import NodeContext, PeerClient, PeerRegistry, create_app, server_config
 from fog_agent.config import Settings, load_settings
 from fog_agent.logging_config import configure_logging
-from fog_agent.storage import Database, StorageError
+from fog_agent.node import FogNode, NodeError, monitor_peers
+from fog_agent.storage import StorageError
+
+__all__ = ["main", "monitor_peers", "run_node", "run_until_signalled"]
 
 logger = logging.getLogger("fog_agent.main")
 
-
-async def monitor_peers(client: PeerClient, interval: float) -> None:
-    """Probe peers and flush the outbox every ``interval`` seconds, forever."""
-    while True:
-        try:
-            await client.check_peers()
-            await client.flush_outbox()
-        except Exception:  # noqa: BLE001 - monitoring must never stop the node
-            logger.exception("peer monitoring round failed", extra={"event": "node.monitor_error"})
-        await asyncio.sleep(interval)
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
 
 async def run_node(
@@ -55,42 +46,33 @@ async def run_node(
     sockets: list[socket.socket] | None = None,
     stop: asyncio.Event | None = None,
 ) -> None:
-    """Run the node until ``stop`` is set (or the process is interrupted)."""
-    database = await Database.from_settings(settings)
-    registry = PeerRegistry.from_settings(settings)
-    client = PeerClient.from_settings(settings, registry)
-    context = NodeContext.create(settings, database, registry, peer_client=client)
-    app = create_app(context)
-    server = uvicorn.Server(server_config(app, settings))
-    monitor = asyncio.create_task(monitor_peers(client, settings.communication.health_check_interval_seconds))
-    voting = asyncio.create_task(context.voting.run())
+    """Run one node until ``stop`` is set, then shut it down gracefully."""
+    await FogNode(settings, sockets=sockets).run(stop)
 
-    async def stop_when_asked() -> None:
-        if stop is not None:
-            await stop.wait()
-            server.should_exit = True
 
-    stopper = asyncio.create_task(stop_when_asked())
-    logger.info(
-        "node starting",
-        extra={"event": "node.starting", "node_id": settings.node_id, "version": __version__,
-               "listen": f"{settings.bind_host}:{settings.api_port}",
-               "peers": [peer.node_id for peer in settings.peer_nodes]},
-    )
+async def run_until_signalled(settings: Settings) -> None:
+    """Run one node until SIGINT or SIGTERM."""
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def request_stop(sig: signal.Signals) -> None:
+        if stop.is_set():
+            logger.warning("already stopping", extra={"event": "node.signal_repeated", "signal": sig.name})
+            return
+        logger.info("stop requested", extra={"event": "node.signal", "signal": sig.name})
+        stop.set()
+
+    for sig in STOP_SIGNALS:
+        loop.add_signal_handler(sig, request_stop, sig)
     try:
-        await server.serve(sockets=sockets)
+        await FogNode(settings).run(stop)
     finally:
-        for task in (monitor, voting, stopper):
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        await client.aclose()
-        await database.close()
-        logger.info("node stopped", extra={"event": "node.stopped", "node_id": settings.node_id})
+        for sig in STOP_SIGNALS:
+            loop.remove_signal_handler(sig)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run a FogShield fog node (API, peer monitoring, voting).")
+    parser = argparse.ArgumentParser(description="Run a FogShield fog node.")
     parser.add_argument("--env-file", type=Path, help="node configuration file, e.g. configs/fog-02.env")
     args = parser.parse_args(argv)
     try:
@@ -100,11 +82,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     configure_logging(settings.log_level)
     try:
-        asyncio.run(run_node(settings))
-    except KeyboardInterrupt:
-        pass
-    except (StorageError, OSError) as exc:
-        logger.error("node failed to start", extra={"event": "node.failed", "error": str(exc)})
+        asyncio.run(run_until_signalled(settings))
+    except (StorageError, OSError, NodeError) as exc:
+        logger.error("node failed", extra={"event": "node.failed", "error": str(exc)})
         return 1
     return 0
 

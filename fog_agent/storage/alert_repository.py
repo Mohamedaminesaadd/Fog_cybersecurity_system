@@ -176,18 +176,43 @@ class AlertRepository:
         until: datetime | None = None,
         source_ip: str | None = None,
         rule_id: str | None = None,
+        seen_since: datetime | None = None,
+        seen_until: datetime | None = None,
         limit: int = 100,
     ) -> list[Alert]:
-        """Own alerts matching every given filter, newest first (by detection time)."""
+        """Own alerts matching every given filter, newest first (by detection time).
+
+        ``since``/``until`` filter on detection time (``created_at``);
+        ``seen_since``/``seen_until`` keep alerts whose evidence span
+        (``first_seen``..``last_seen``, event time) overlaps that period.
+        """
         where, params = _where([
             ("created_at >= ?", to_db_time(since) if since else None),
             ("created_at <= ?", to_db_time(until) if until else None),
             ("source_ip = ?", ip_text(source_ip)),
             ("rule_id = ?", rule_id),
+            ("last_seen >= ?", to_db_time(seen_since) if seen_since else None),
+            ("first_seen <= ?", to_db_time(seen_until) if seen_until else None),
         ])
         sql = f"SELECT * FROM alerts {where} ORDER BY created_at DESC, alert_id LIMIT ?"
         async with self._db.reader() as connection:
             rows = await (await connection.execute(sql, (*params, check_limit(limit)))).fetchall()
+        return [_alert_from_row(row) for row in rows]
+
+
+    async def without_vote_round(self, *, since: datetime, limit: int = 100) -> list[Alert]:
+        """Own alerts raised since ``since`` that were never put to a vote, oldest first.
+
+        Used at startup to share alerts whose publication was interrupted
+        (the node stopped before it could open their voting round).
+        """
+        sql = (
+            "SELECT * FROM alerts WHERE created_at >= ? AND NOT EXISTS "
+            "(SELECT 1 FROM vote_rounds WHERE vote_rounds.alert_id = alerts.alert_id) "
+            "ORDER BY created_at, alert_id LIMIT ?"
+        )
+        async with self._db.reader() as connection:
+            rows = await (await connection.execute(sql, (to_db_time(since), check_limit(limit)))).fetchall()
         return [_alert_from_row(row) for row in rows]
 
 

@@ -890,6 +890,21 @@ async def test_evaluator_confirms_with_its_own_alert_on_the_same_source(fog3_db)
     assert evidence.related_alert_ids == (own.alert_id,) and evidence.observed_events == 1
 
 
+async def test_evaluator_matches_by_event_time_not_detection_time(fog3_db):
+    # FOG-03 detected the activity late (e.g. importing a backlog): its alert was
+    # created now, but its evidence is from two hours ago, like the peer's alert.
+    two_hours_ago = NOW - timedelta(hours=2)
+    late = make_alert(alert_id=alert_on("FOG-03", 5).alert_id, origin_node_id="FOG-03", source_ip=ATTACKER,
+                      created_at=NOW, first_seen=two_hours_ago - timedelta(minutes=2), last_seen=two_hours_ago)
+    await AlertRepository(fog3_db).add(late)
+
+    decision, evidence = await LocalEvidenceEvaluator(fog3_db).evaluate(alert_on("FOG-01", at=two_hours_ago))
+    unrelated = await LocalEvidenceEvaluator(fog3_db).evaluate(alert_on("FOG-01", n=2, at=NOW))
+
+    assert decision is VoteDecision.CONFIRM and evidence.related_alert_ids == (late.alert_id,)
+    assert unrelated[0] is VoteDecision.ABSTAIN  # detected now, but about other activity
+
+
 async def test_evaluator_rejects_allowlisted_sources(fog3_db):
     from ipaddress import ip_network
 
@@ -933,7 +948,8 @@ async def test_three_real_nodes_vote_over_http(tmp_path, clean_env):
         node: Settings(
             node_id=node, node_name=node.lower(), node_ip=ip, api_port=ports[node],
             peer_nodes=",".join(f"{o}@{ips[o]}:{ports[o]}" for o in ips if o != node),
-            database_path=tmp_path / f"{node}.db",
+            database_path=tmp_path / f"{node}.db", checkpoint_path=tmp_path / f"{node}-offsets.json",
+            suricata_eve_path=tmp_path / node / "eve.json", zeek_log_path=tmp_path / node / "zeek",
             voting={"maintenance_interval_seconds": 0.05}, communication={"health_check_interval_seconds": 0.2},
         )
         for node, ip in ips.items()
@@ -952,31 +968,24 @@ async def test_three_real_nodes_vote_over_http(tmp_path, clean_env):
     runs = [asyncio.create_task(run_node(settings[n], sockets=[sockets[n]], stop=stop)) for n in ips]
     results = {}
     try:
-        async with client("FOG-02") as fog02:
-            deadline = time.monotonic() + 10
-            while True:
-                try:
-                    opened = await fog02.post(f"/alerts/{alert.alert_id}/rounds")  # an operator on FOG-02
-                    break
-                except httpx.HTTPError:
-                    if time.monotonic() > deadline:
-                        raise
-                    await asyncio.sleep(0.05)
-        round_id = VotingRound.model_validate(opened.json()).round_id
+        # Both alerts were stored but never put to a vote (as if the nodes had stopped
+        # first): each origin publishes its own at startup. Nobody is asked to.
         deadline = time.monotonic() + 10
         while len(results) < 3 and time.monotonic() < deadline:
             for node in ips:
-                async with client(node) as own:
-                    response = await own.get(f"/rounds/{round_id}")
-                if response.status_code == 200 and response.json()["result"]["status"] == "final":
-                    results[node] = response.json()["result"]
+                try:
+                    async with client(node) as own:
+                        response = await own.get("/rounds", params={"alert_id": alert.alert_id})
+                except httpx.HTTPError:
+                    continue  # not listening yet
+                if response.status_code == 200 and response.json() and response.json()[0]["status"] == "final":
+                    results[node] = response.json()[0]
             await asyncio.sleep(0.05)
     finally:
         stop.set()
         await asyncio.wait_for(asyncio.gather(*runs), timeout=15)
 
-    assert opened.status_code == 201
     assert set(results) == set(ips)
     for node, result in results.items():
-        assert result["computed_by"] == node
+        assert result["computed_by"] == node and result["initiator_node_id"] == "FOG-02"
         assert (result["status"], result["outcome"], result["voters"]) == ("final", "confirmed", ["FOG-01", "FOG-03"])

@@ -702,7 +702,8 @@ async def test_two_real_nodes_exchange_an_alert_over_http(tmp_path, clean_env):
         other = next(n for n in ips if n != node)
         return Settings(node_id=node, node_name=node.lower(), node_ip=ips[node], api_port=ports[node],
                         peer_nodes=f"{other}@{ips[other]}:{ports[other]}", database_path=tmp_path / f"{node}.db",
-                        communication={"health_check_interval_seconds": 0.2})
+                        checkpoint_path=tmp_path / f"{node}-offsets.json", suricata_enabled=False,
+                        zeek_enabled=False, communication={"health_check_interval_seconds": 0.2})
 
     settings = {node: settings_for(node) for node in ips}
     stop = asyncio.Event()

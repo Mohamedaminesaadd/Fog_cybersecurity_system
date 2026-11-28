@@ -4,6 +4,7 @@ Endpoints
 ---------
 =============================  ===================================================
 ``GET /health``                node status, storage status, peer reachability
+``GET /status``                pipeline counters and component states (when run by a FogNode)
 ``GET /nodes``                 this node and every configured peer with its last known status
 ``POST /alerts``               a peer submits one of *its own* alerts
 ``GET /alerts``                this node's own alerts (``scope=local``) or received ones (``scope=peer``)
@@ -39,7 +40,7 @@ to keep the attack surface minimal.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from ipaddress import ip_address
@@ -59,6 +60,7 @@ from fog_agent.communication.schemas import (
     AlertRecord,
     HealthReport,
     RoundDetail,
+    StatusReport,
     SubmissionResult,
 )
 from fog_agent.models.alerts import Alert
@@ -102,6 +104,10 @@ class NodeContext:
     peer_client: PeerClient | None = None
     clock: Callable[[], datetime] = utc_now
     started_at: datetime = field(default_factory=utc_now)
+    #: Set by the running node: its pipeline status (``GET /status``).
+    status: Callable[[], Awaitable[StatusReport]] | None = None
+    #: Set by the running node: components currently failing (reported by ``GET /health``).
+    problems: Callable[[], list[str]] = list
 
     @classmethod
     def create(
@@ -243,10 +249,11 @@ def create_app(context: NodeContext) -> FastAPI:
     async def health(caller: Caller = Depends(identify)) -> HealthReport:
         now = context.clock()
         database_ok = await context.database.ping()
+        problems = context.problems()
         return HealthReport(
             node_id=settings.node_id,
             node_name=settings.node_name,
-            status="ok" if database_ok else "degraded",
+            status="ok" if database_ok and not problems else "degraded",
             version=__version__,
             started_at=context.started_at,
             checked_at=now,
@@ -255,7 +262,14 @@ def create_app(context: NodeContext) -> FastAPI:
             peers_online=context.registry.online_count,
             peers_total=len(context.registry.states()),
             outbox=context.peer_client.outbox_sizes() if context.peer_client else {},
+            problems=problems,
         )
+
+    @app.get("/status", response_model=StatusReport)
+    async def status(caller: Caller = Depends(identify)) -> StatusReport:
+        if context.status is None:
+            raise HTTPException(404, "this API is not run by a node pipeline")
+        return await context.status()
 
     @app.get("/nodes", response_model=list[NodeInfo])
     async def nodes(caller: Caller = Depends(identify)) -> list[NodeInfo]:

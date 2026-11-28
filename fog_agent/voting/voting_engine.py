@@ -94,6 +94,8 @@ class VotingConfig(BaseModel):
     max_rounds_per_alert: Annotated[int, Field(ge=1, le=MAX_ROUND_NUMBER)] = 3
     #: Whether the alert's origin opens a new round after insufficient participation.
     reopen_on_insufficient_participation: bool = True
+    #: Whether the running node puts each new local alert to a vote (otherwise it only shares it).
+    open_rounds_for_local_alerts: bool = True
     #: How far before and after an alert's evidence span a voter looks for its own evidence.
     evidence_window_seconds: Annotated[float, Field(ge=0, le=86_400)] = 900.0
     #: How often open rounds are checked (deadlines, votes waiting for their alert).
@@ -251,7 +253,9 @@ class LocalEvidenceEvaluator:
                     "its activity is considered legitimate here."
                 )
         since, until = alert.first_seen - self._window, alert.last_seen + self._window
-        own = await self._alerts.query(source_ip=str(source), since=since, until=until, limit=self._max_references)
+        # Event time on both sides: when the activity happened, not when it was detected.
+        own = await self._alerts.query(source_ip=str(source), seen_since=since, seen_until=until,
+                                       limit=self._max_references)
         observed = await self._events.count(source_ip=str(source), since=since, until=until)
         if own:
             count = f"{len(own)}{'+' if len(own) == self._max_references else ''}"

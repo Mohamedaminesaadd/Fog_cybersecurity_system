@@ -78,8 +78,9 @@ class HealthReport(BaseModel):
 
     node_id: NodeId
     node_name: str
-    #: ``degraded`` if local storage is unavailable. Offline peers do not
-    #: degrade a node: it keeps detecting on its own.
+    #: ``degraded`` if local storage is unavailable or a component is failing
+    #: (see ``problems``). Offline peers do not degrade a node: it keeps
+    #: detecting on its own.
     status: Literal["ok", "degraded"]
     version: str
     started_at: UtcDatetime
@@ -90,6 +91,8 @@ class HealthReport(BaseModel):
     peers_total: int
     #: Messages waiting for an unreachable peer, per peer.
     outbox: dict[str, int] = {}
+    #: Components currently failing, e.g. ``"collector:suricata restarting after an error"``.
+    problems: list[str] = []
 
 
 class RoundDetail(BaseModel):
@@ -100,3 +103,36 @@ class RoundDetail(BaseModel):
     votes: list[Vote]
     #: Votes refused because their voter had already voted differently (equivocation).
     conflicting_votes: list[Vote] = []
+
+
+class ComponentStatus(BaseModel):
+    """One part of the running node (collector, pipeline, publisher, voting, API...)."""
+
+    name: str
+    state: Literal["running", "restarting", "stopped", "disabled"]
+    #: Times the component failed and was restarted.
+    restarts: int = 0
+    last_error: str | None = None
+
+
+class StatusReport(BaseModel):
+    """Answer to ``GET /status``: what this node's pipeline has done since it started."""
+
+    node_id: NodeId
+    node_name: str
+    version: str
+    started_at: UtcDatetime
+    checked_at: UtcDatetime
+    uptime_seconds: float
+    components: list[ComponentStatus]
+    #: Counters per collector (lines read, records, malformed lines, rotations...).
+    collectors: dict[str, dict[str, int]]
+    #: Pipeline counters: events stored and duplicates, alerts raised and published, failures.
+    pipeline: dict[str, int]
+    normalizer: dict[str, int]
+    detector: dict[str, int]
+    #: Local alerts waiting to be sent to the peers.
+    publish_queue: int
+    peers_online: int
+    peers_total: int
+    outbox: dict[str, int] = {}

@@ -23,7 +23,8 @@ working on its own when its peers are unreachable.
 | 5 | Local SQLite storage (events, alerts, peer alerts, votes) | done |
 | 6 | Peer-to-peer API and client (retries, outbox, peer status), node runner | done |
 | 7 | Collaborative voting (rounds, quorum and majority, timeouts, no coordinator) | done |
-| 8 | Pipeline wiring in the runner, systemd template, deployment docs | planned |
+| 8 | Node orchestration: full pipeline, supervised tasks, graceful shutdown, status API | done |
+| 9 | systemd template, scheduled retention, deployment guide | planned |
 
 ## Nodes
 
@@ -50,11 +51,12 @@ fog_agent/
   storage/               per-node SQLite database and repositories (docs/storage.md)
   communication/         node API, peer client, caller identity (docs/communication.md)
   voting/                voting rounds, quorum/majority, local evaluation (docs/voting.md)
-  main.py                node runner: API, peer monitoring, voting maintenance
+  node.py                FogNode: one node's pipeline, tasks and shutdown (docs/node.md)
+  main.py                command-line entry point and signal handling
 configs/                 per-node example env files
 scripts/                 collector_preview.py (read-only look at collected records)
 tests/                   unit tests; tests/fixtures/ holds synthetic logs only
-docs/                    design notes (normalisation, detection, storage, communication, voting)
+docs/                    design notes (normalisation, detection, storage, communication, voting, node)
 deployment/
 ```
 
@@ -92,6 +94,8 @@ precedence. See [.env.example](.env.example).
 | `COLLECTOR_POLL_INTERVAL` | no | `1.0` | seconds, max 60 |
 | `SURICATA_EVENT_TYPES` | no | `alert,dns,flow,http,tls,anomaly` | other EVE types are skipped |
 | `ZEEK_LOGS` | no | `conn,dns,notice,weird` | names inside `ZEEK_LOG_PATH` (`conn` → `conn.log`) |
+| `SURICATA_ENABLED` / `ZEEK_ENABLED` | no | `true` | turn a collector off (e.g. on a node without Zeek) |
+| `SHUTDOWN_TIMEOUT_SECONDS` | no | `10` | bound on a graceful shutdown |
 | `DETECTION__<RULE>__<FIELD>` | no | see [docs/detection.md](docs/detection.md) | e.g. `DETECTION__REPEATED_CONNECTIONS__THRESHOLD=30` |
 | `COMMUNICATION__<FIELD>` | no | see [docs/communication.md](docs/communication.md) | retries, backoff, outbox, request limits |
 | `VOTING__<FIELD>` | no | see [docs/voting.md](docs/voting.md#configuration) | round timeout, quorum, majority; same values on every node |
@@ -179,21 +183,26 @@ result. Rounds, votes and results are stored. See
 
 ## Running a node
 
-Each node runs its own API, bound to its WireGuard address only:
+Every node runs the same program with its own configuration; there is no
+central orchestrator:
 
 ```bash
 .venv/bin/python -m fog_agent.main --env-file configs/fog-02.env
 curl http://10.8.0.3:8800/health        # from the node itself or a peer; others get 403
+curl http://10.8.0.3:8800/status        # pipeline counters and task states
 ```
 
-The node accepts alerts, voting rounds and votes from its peers only
-(identified by WireGuard address: each peer's `AllowedIPs` must be its own
-/32), sends its own with bounded retries, and keeps working when peers are
-offline. Messages for unreachable peers wait in an outbox. It votes in its
-peers' rounds and closes rounds at their deadline. See
-[docs/communication.md](docs/communication.md) for host requirements and the
-security model, and [docs/voting.md](docs/voting.md#trying-it) to open a
-round by hand (the detection pipeline is not wired into the runner yet).
+The node reads its Suricata and Zeek logs, normalises and stores the events,
+runs local detection, stores its alerts, sends them to its peers and puts
+them to a vote, votes in its peers' rounds, and serves its API on its
+WireGuard address only. It keeps detecting when peers are offline (messages
+for them wait in an outbox), retries storage failures without losing data,
+restarts a failing task without stopping the others, and stops gracefully on
+`SIGTERM`/`SIGINT` (offsets saved, database closed). Peers are identified by
+WireGuard address: each peer's `AllowedIPs` must be its own /32. See
+[docs/node.md](docs/node.md) for the pipeline, failures, shutdown and host
+requirements, and [docs/communication.md](docs/communication.md) for the
+security model.
 
 To look at what the collectors produce on a node (read-only, offsets kept in memory):
 

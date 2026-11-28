@@ -130,6 +130,13 @@ class Settings(BaseSettings):
     )
     #: Zeek logs to collect, as names inside ZEEK_LOG_PATH: ``conn`` reads ``conn.log``.
     zeek_logs: Annotated[list[LogName], NoDecode, Field(min_length=1)] = list(DEFAULT_ZEEK_LOGS)
+    #: Whether to run each collector (e.g. ``ZEEK_ENABLED=false`` on a node without Zeek).
+    suricata_enabled: bool = True
+    zeek_enabled: bool = True
+
+    # Node lifecycle ---------------------------------------------------------------
+    #: Longest a graceful shutdown may take before remaining work is cancelled.
+    shutdown_timeout_seconds: Annotated[float, Field(gt=0, le=300)] = 10.0
 
     # Detection ------------------------------------------------------------------
     #: Rule thresholds, windows and cooldowns. Override single values with

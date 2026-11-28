@@ -15,7 +15,8 @@ FOG-01 10.8.0.1:8800  <──►  FOG-02 10.8.0.3:8800
 
 | Endpoint | Purpose | Answers |
 |---|---|---|
-| `GET /health` | node, storage and peer status | `200` (`status: ok` or `degraded`) |
+| `GET /health` | node, storage and peer status, failing components | `200` (`status: ok` or `degraded`) |
+| `GET /status` | pipeline counters and task states ([node.md](node.md#health-and-status)) | `200` |
 | `GET /nodes` | this node and every peer with status, last seen, last error | `200` |
 | `POST /alerts` | a peer submits an alert **it originated** | `201` inserted, `200` duplicate, `403`, `409`, `413`, `422`, `503` |
 | `GET /alerts?scope=local\|peer&since=&source_ip=&limit=` | own or received alerts, newest first | `200` |
@@ -125,6 +126,5 @@ curl http://10.8.0.3:8800/health
 curl http://10.8.0.3:8800/nodes
 ```
 
-From any other address the API answers `403`. This runner starts the API,
-peer monitoring and the voting maintenance loop (see [voting.md](voting.md)).
-The collection → detection pipeline is wired in a later milestone.
+From any other address the API answers `403`. The full node (collection,
+detection, publication, voting, API) is described in [node.md](node.md).
