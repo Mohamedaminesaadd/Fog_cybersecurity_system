@@ -29,6 +29,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from fog_agent.collectors.suricata_collector import DEFAULT_SURICATA_EVENT_TYPES
 from fog_agent.collectors.zeek_collector import DEFAULT_ZEEK_LOGS
+from fog_agent.detection.rules import DetectionConfig
 from fog_agent.models.common import NodeId
 from fog_agent.models.node import PeerNode
 
@@ -80,6 +81,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         case_sensitive=False,
         env_ignore_empty=True,
+        # Nested settings: DETECTION__SUSPICIOUS_DNS__NXDOMAIN_THRESHOLD=20
+        env_nested_delimiter="__",
         extra="ignore",
         frozen=True,
     )
@@ -125,6 +128,11 @@ class Settings(BaseSettings):
     )
     #: Zeek logs to collect, as names inside ZEEK_LOG_PATH: ``conn`` reads ``conn.log``.
     zeek_logs: Annotated[list[LogName], NoDecode, Field(min_length=1)] = list(DEFAULT_ZEEK_LOGS)
+
+    # Detection ------------------------------------------------------------------
+    #: Rule thresholds, windows and cooldowns. Override single values with
+    #: ``DETECTION__<RULE>__<FIELD>``, e.g. ``DETECTION__REPEATED_CONNECTIONS__THRESHOLD=30``.
+    detection: DetectionConfig = Field(default_factory=DetectionConfig)
 
     @field_validator("peer_nodes", mode="before")
     @classmethod

@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from fog_agent.models import (
     Alert,
+    AlertAssessment,
     AlertCategory,
     EventSource,
     NodeInfo,
@@ -21,6 +22,7 @@ from fog_agent.models import (
     VoteTally,
     compute_alert_id,
     compute_event_id,
+    effective_assessment,
     stable_hash,
 )
 from fog_agent.models.alerts import MAX_EVENT_REFERENCES, MAX_EVIDENCE_BYTES
@@ -285,6 +287,50 @@ def test_alert_description_length_is_bounded():
 def test_alert_rule_id_must_be_a_safe_identifier(rule_id):
     with pytest.raises(ValidationError, match="rule_id"):
         make_alert(rule_id=rule_id)
+
+
+def test_alert_cannot_claim_collaborative_confirmation_itself():
+    with pytest.raises(ValidationError, match="only peer votes"):
+        make_alert(assessment="collaboratively_confirmed_threat")
+
+
+@pytest.mark.parametrize("confidence", [-0.1, 1.01, float("nan"), float("inf")])
+def test_alert_confidence_must_be_between_zero_and_one(confidence):
+    with pytest.raises(ValidationError, match="confidence"):
+        make_alert(confidence=confidence)
+
+
+def test_alert_evidence_span_must_be_ordered():
+    with pytest.raises(ValidationError, match="first_seen is after last_seen"):
+        make_alert(first_seen=T0 + timedelta(seconds=1), last_seen=T0)
+
+
+def test_assessment_levels_are_ordered():
+    assert AlertAssessment.OBSERVED.rank < AlertAssessment.LOCALLY_DETECTED.rank < (
+        AlertAssessment.COLLABORATIVELY_CONFIRMED.rank
+    )
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected"),
+    [
+        (None, AlertAssessment.LOCALLY_DETECTED),
+        ("confirmed", AlertAssessment.COLLABORATIVELY_CONFIRMED),
+        ("rejected", AlertAssessment.LOCALLY_DETECTED),
+        ("inconclusive", AlertAssessment.LOCALLY_DETECTED),
+        ("pending", AlertAssessment.LOCALLY_DETECTED),
+    ],
+)
+def test_only_a_confirming_tally_makes_an_alert_collaboratively_confirmed(outcome, expected):
+    alert = make_alert(assessment="locally_detected_threat")
+    tally = None if outcome is None else _tally(alert_id=alert.alert_id, outcome=outcome, confirm_count=2, abstain_count=0)
+
+    assert effective_assessment(alert, tally) is expected
+
+
+def test_effective_assessment_refuses_a_tally_for_another_alert():
+    with pytest.raises(ValueError, match="different alert"):
+        effective_assessment(make_alert(), _tally(alert_id="b" * 64))
 
 
 def test_alert_from_peer_with_unknown_field_is_rejected():

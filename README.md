@@ -18,7 +18,7 @@ working on its own when its peers are unreachable.
 | 1 | Project structure, configuration, Pydantic models, tests | done |
 | 2 | Suricata and Zeek collectors (incremental, rotation-safe, read-only), structured logging | done |
 | 3 | Event normalisation (explicit, documented field mappings) | done |
-| 4 | Local rule-based detection | planned |
+| 4 | Local rule-based detection (4 heuristic rules, correlation, cooldowns) | done |
 | 5 | SQLite storage | planned |
 | 6 | Inter-node FastAPI service and peer client | planned |
 | 7 | Collaborative voting | planned |
@@ -45,14 +45,14 @@ fog_agent/
   logging_config.py      JSON-lines structured logging
   collectors/            base.py (tailing, offsets), Suricata EVE and Zeek TSV readers
   normalization/         SourceRecord -> SecurityEvent (mappings: docs/normalization.md)
-  detection/             local rules                       (milestone 4)
+  detection/             heuristic rules and local detector (docs/detection.md)
   storage/               SQLite persistence                (milestone 5)
   communication/         FastAPI app and peer client       (milestone 6)
   voting/                collaborative voting              (milestone 7)
 configs/                 per-node example env files
 scripts/                 collector_preview.py (read-only look at collected records)
 tests/                   unit tests; tests/fixtures/ holds synthetic logs only
-docs/                    design notes (normalisation mappings)
+docs/                    design notes (normalisation mappings, detection rules)
 deployment/
 ```
 
@@ -90,6 +90,7 @@ precedence. See [.env.example](.env.example).
 | `COLLECTOR_POLL_INTERVAL` | no | `1.0` | seconds, max 60 |
 | `SURICATA_EVENT_TYPES` | no | `alert,dns,flow,http,tls,anomaly` | other EVE types are skipped |
 | `ZEEK_LOGS` | no | `conn,dns,notice,weird` | names inside `ZEEK_LOG_PATH` (`conn` → `conn.log`) |
+| `DETECTION__<RULE>__<FIELD>` | no | see [docs/detection.md](docs/detection.md) | e.g. `DETECTION__REPEATED_CONNECTIONS__THRESHOLD=30` |
 
 Startup fails with a clear error if the configuration is unsafe:
 
@@ -130,6 +131,21 @@ per-source tables, documented in [docs/normalization.md](docs/normalization.md).
 Missing values stay `None` (no IP, port, timestamp or severity is ever
 guessed), invalid ones reject the whole record, and `event_id` is a content
 hash so re-read records are recognised as duplicates.
+
+## Local detection
+
+`LocalDetector` applies four heuristic rules per source IP over sliding
+event-time windows: repeated connection attempts, suspicious DNS activity,
+high-severity Suricata alerts and unusual traffic patterns (scans, anomaly
+bursts). Findings for the same source are correlated, cooldowns prevent
+alert floods, and each alert carries severity, confidence, evidence event IDs
+and its time span. See [docs/detection.md](docs/detection.md) for thresholds
+and false-positive controls.
+
+Alerts distinguish *observed suspicious activity* from a *locally detected
+threat*. A *collaboratively confirmed threat* can only result from peer votes;
+a node cannot claim it for its own alert. These heuristics are not a complete
+IDS.
 
 To look at what the collectors produce on a node (read-only, offsets kept in memory):
 
