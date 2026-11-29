@@ -898,8 +898,10 @@ async def fog3_db(tmp_path):
 
 
 def fog3_event(n: int, at: datetime, source: str = ATTACKER) -> SecurityEvent:
-    return make_event(node_id="FOG-03", timestamp=at, source_ip=source,
-                      raw_event={"synthetic": n, "src_ip": source})
+    """An ordinary, established connection seen by FOG-03 (nothing suspicious about it)."""
+    return make_event(node_id="FOG-03", timestamp=at, source="zeek", event_type="zeek.conn", severity=None,
+                      source_ip=source, destination_ip="10.8.0.4", source_port=40000 + n, destination_port=443,
+                      raw_event={"synthetic": n, "id.orig_h": source, "conn_state": "SF"})
 
 
 async def test_evaluator_confirms_with_its_own_alert_on_the_same_source(fog3_db):

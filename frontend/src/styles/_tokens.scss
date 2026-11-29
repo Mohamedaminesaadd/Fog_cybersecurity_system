@@ -1,0 +1,62 @@
+// FogShield design tokens: the single source of the palette, shape, depth and motion.
+// Chart.js draws on a canvas and does not read CSS variables, so the chart colours are
+// mirrored in src/app/shared/theme/palette.ts: keep both files in sync.
+:root {
+  // Brand palette
+  --fs-bg: #08090d;
+  --fs-surface: #14151b;
+  --fs-card: #1c1d25;
+  --fs-card-hover: #23242e;
+  --fs-elevated: #2a2b36;
+  --fs-red: #e50914;
+  --fs-red-hover: #f6121d;
+  --fs-red-deep: #8c060d;
+  --fs-red-text: #ff5a60; // the brand red is too dark for small text on black (contrast 3.8:1)
+  --fs-blue: #b6d3ff;
+  --fs-green: #d2e1c1;
+  --fs-text: #ffffff;
+  --fs-text-soft: #e4e4e7;
+  --fs-text-muted: #a1a1aa;
+  --fs-text-dim: #71717a;
+  --fs-border: rgba(255, 255, 255, 0.07);
+  --fs-border-strong: rgba(255, 255, 255, 0.14);
+  --fs-hover: rgba(255, 255, 255, 0.04);
+
+  // Semantic tones (status words, dots and meters)
+  --fs-ok: #7adf9b;
+  --fs-warn: #f5b841;
+  --fs-bad: var(--fs-red-text);
+  --fs-info: var(--fs-blue);
+  --fs-neutral: var(--fs-text-muted);
+
+  // Severity scale
+  --fs-sev-info: #a1a1aa;
+  --fs-sev-low: #b6d3ff;
+  --fs-sev-medium: #f5b841;
+  --fs-sev-high: #ff8a4c;
+  --fs-sev-critical: #ff3b47;
+
+  // Shape and depth
+  --fs-radius-sm: 6px;
+  --fs-radius: 10px;
+  --fs-radius-lg: 16px;
+  --fs-radius-xl: 22px;
+  --fs-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --fs-shadow-lift: 0 24px 48px rgba(0, 0, 0, 0.65);
+  --fs-glow-red: 0 0 0 1px rgba(229, 9, 20, 0.5), 0 16px 40px rgba(229, 9, 20, 0.22);
+
+  // Typography (system fonts only: no request leaves for a font CDN)
+  --fs-font: 'Inter', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+  --fs-mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', Menlo, Consolas, monospace;
+
+  // Motion
+  --fs-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --fs-fast: 160ms;
+  --fs-medium: 280ms;
+  --fs-slow: 560ms;
+
+  // Layout
+  --fs-nav-height: 68px;
+  --fs-page-x: clamp(16px, 4vw, 56px);
+  --fs-max-width: 1600px;
+}

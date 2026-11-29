@@ -84,9 +84,13 @@ This page is the overview; each part has its own design note (linked below).
 4. The alert is stored, sent to FOG-01 and FOG-03, and put to a vote: FOG-02
    announces a `VotingRound` that closes 5 minutes later.
 5. FOG-01 and FOG-03 (every node except the alert's origin) compare the alert
-   with their own data and each cast one `Vote`: `confirm` if they saw the
-   same source themselves, `reject` if it is in their allowlist, `abstain`
-   otherwise. Each vote goes to every peer.
+   with their own data and each cast one `Vote`: `confirm` if they raised an
+   alert of the same category on that source, or found at least two
+   independent indicators of their own, one of them about the reported kind
+   of activity; `reject` if the source is in their allowlist or the alert is
+   a documented false positive; `abstain` otherwise (see "How a node decides
+   its vote" in [voting_protocol.md](voting_protocol.md)). Each vote goes to
+   every peer.
 6. Each node counts the votes it holds. With a quorum and a confirming
    majority, the round is *final* and *confirmed*: the alert becomes a
    *collaboratively confirmed threat*, on each node's own account.

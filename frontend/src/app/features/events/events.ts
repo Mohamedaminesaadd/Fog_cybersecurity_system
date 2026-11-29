@@ -1,7 +1,7 @@
 import { Component, DestroyRef, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { FormBuilder, ReactiveFormsModule, ValidatorFn } from '@angular/forms';
-import { MatButtonModule } from '@angular/material/button';
+import { MatButtonToggleModule } from '@angular/material/button-toggle';
 import { MatInputModule } from '@angular/material/input';
 import { MatPaginator, MatPaginatorModule } from '@angular/material/paginator';
 import { MatSelectModule } from '@angular/material/select';
@@ -13,7 +13,10 @@ import { EVENT_SOURCES, EventFilter, SecurityEvent } from '../../core/models/eve
 import { NodeConfig } from '../../core/models/node.model';
 import { MonitoringService, isOnline } from '../../core/services/monitoring.service';
 import { NodeDiscoveryService } from '../../core/services/node-discovery.service';
+import { IconComponent } from '../../shared/components/icon';
+import { PageHeaderComponent } from '../../shared/components/page-header';
 import { SeverityBadgeComponent } from '../../shared/components/severity-badge';
+import { SkeletonComponent } from '../../shared/components/skeleton';
 import { StatePanelComponent } from '../../shared/components/state-panel';
 import { NaPipe, ShortIdPipe } from '../../shared/pipes/na.pipe';
 
@@ -41,6 +44,27 @@ export interface NodeFailure {
   error: string;
 }
 
+/** Events shown per step of the timeline ("Show more"). */
+export const TIMELINE_BATCH = 50;
+
+export interface EventDay {
+  key: string;
+  day: Date;
+  events: SecurityEvent[];
+}
+
+/** Consecutive events of the same local day, in the given (newest first) order. */
+export function groupByDay(events: SecurityEvent[]): EventDay[] {
+  const days: EventDay[] = [];
+  for (const event of events) {
+    const key = event.timestamp.toDateString();
+    const last = days.at(-1);
+    if (last?.key === key) last.events.push(event);
+    else days.push({ key, day: event.timestamp, events: [event] });
+  }
+  return days;
+}
+
 /** Merge per-node answers into one list, newest first, without duplicates. */
 export function mergeEvents(current: SecurityEvent[], incoming: SecurityEvent[]): SecurityEvent[] {
   const byId = new Map(current.map((event) => [event.eventId, event]));
@@ -50,9 +74,11 @@ export function mergeEvents(current: SecurityEvent[], incoming: SecurityEvent[])
 
 @Component({
   selector: 'app-events',
-  imports: [DatePipe, ReactiveFormsModule, MatButtonModule, MatInputModule, MatPaginatorModule, MatSelectModule,
-            MatSortModule, MatTableModule, SeverityBadgeComponent, StatePanelComponent, NaPipe, ShortIdPipe],
+  imports: [DatePipe, ReactiveFormsModule, MatButtonToggleModule, MatInputModule, MatPaginatorModule, MatSelectModule,
+            MatSortModule, MatTableModule, IconComponent, PageHeaderComponent, SeverityBadgeComponent,
+            SkeletonComponent, StatePanelComponent, NaPipe, ShortIdPipe],
   templateUrl: './events.html',
+  styleUrl: './events.scss',
 })
 export class EventsPage {
   private readonly monitoring = inject(MonitoringService);
@@ -84,6 +110,11 @@ export class EventsPage {
   private readonly truncated = signal<Map<string, Date>>(new Map());
   protected readonly canLoadOlder = computed(() => this.truncated().size > 0);
   protected readonly pageLimit = computed(() => this.discovery.settings().eventsLimit);
+  /** Timeline (chronological, grouped by day) or sortable table. */
+  protected readonly view = signal<'timeline' | 'table'>('timeline');
+  protected readonly shown = signal(TIMELINE_BATCH);
+  protected readonly days = computed(() => groupByDay(this.events().slice(0, this.shown())));
+  protected readonly nextBatch = computed(() => Math.min(TIMELINE_BATCH, this.events().length - this.shown()));
   protected readonly dataSource = new MatTableDataSource<SecurityEvent>([]);
   private readonly paginator = viewChild(MatPaginator);
   private readonly sort = viewChild(MatSort);
@@ -125,8 +156,13 @@ export class EventsPage {
     if (!filter) return;
     this.activeFilter = filter;
     this.events.set([]);
+    this.shown.set(TIMELINE_BATCH);
     this.truncated.set(new Map());
     this.fetch(this.selectedNodes(), filter);
+  }
+
+  protected showMore(): void {
+    this.shown.update((n) => n + TIMELINE_BATCH);
   }
 
   loadOlder(): void {
@@ -134,6 +170,7 @@ export class EventsPage {
     // Per node, continue from its oldest event (the API returns newest first, `until` inclusive).
     const pending = [...this.truncated().entries()];
     this.truncated.set(new Map());
+    this.shown.set(this.events().length + TIMELINE_BATCH); // the timeline continues with the older events
     for (const [nodeId, oldest] of pending) {
       const node = this.discovery.find(nodeId);
       if (node) this.fetch([node], { ...this.activeFilter, until: oldest }, true);

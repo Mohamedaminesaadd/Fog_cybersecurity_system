@@ -1,5 +1,22 @@
 <div class="page">
-  <div class="panel filters" aria-label="Alert filters">
+  <app-page-header eyebrow="Security alerts" icon="alerts" title="Security alerts"
+    [subtitle]="'Each node\'s own alerts (at most ' + limit() + ' per node and refresh), newest first. A local detection is never shown as confirmed until a final vote of its peers confirms it.'" />
+
+  <section class="lanes reveal" style="--i: 1" aria-label="Alerts by severity (select to filter)">
+    @for (lane of lanes(); track lane.severity) {
+      <button type="button" class="lane" [class]="'lane sev-' + lane.severity" [class.active]="severityFilter().includes(lane.severity)"
+              [class.dimmed]="severityFilter().length && !severityFilter().includes(lane.severity)"
+              [attr.aria-pressed]="severityFilter().includes(lane.severity)" (click)="toggleSeverity(lane.severity)">
+        <span class="lane-top"><span class="lane-name">{{ lane.severity }}</span>
+          <app-icon [name]="lane.severity === 'critical' || lane.severity === 'high' ? 'alert-triangle' : 'shield'" [size]="16" /></span>
+        <span class="lane-count">{{ lane.count }}</span>
+        <span class="meter"><span [style.width.%]="lane.share"></span></span>
+      </button>
+    }
+  </section>
+
+  <div class="filters reveal" style="--i: 2" aria-label="Alert filters">
+    <span class="filters-label"><app-icon name="filter" [size]="16" /> Filters</span>
     <mat-form-field appearance="outline" subscriptSizing="dynamic">
       <mat-label>Severity</mat-label>
       <mat-select multiple [ngModel]="severityFilter()" (ngModelChange)="severityFilter.set($event)">
@@ -18,6 +35,9 @@
         @for (choice of statusChoices; track choice.value) { <mat-option [value]="choice.value">{{ choice.label }}</mat-option> }
       </mat-select>
     </mat-form-field>
+    @if (severityFilter().length || nodeFilter().length || statusFilter().length) {
+      <button type="button" class="btn btn-quiet btn-sm" (click)="clearFilters()"><app-icon name="close" [size]="14" /> Clear</button>
+    }
     <div class="legend muted">
       <app-status-badge label="Locally detected" status="info" /> the origin node's own assessment ·
       <app-status-badge label="Collaboratively confirmed" status="confirmed" /> only after a final, confirming vote of its peers
@@ -28,74 +48,74 @@
     @if (!waiting()) { <div class="notice" role="status">{{ m.nodeId }}: {{ m.error }}. Its alerts are not listed.</div> }
   }
 
-  <div class="layout" [class.with-detail]="selected()">
-    <section class="panel">
-      <h2 class="panel-title">Alerts <span class="muted">({{ filtered().length }} of {{ rows().length }})</span></h2>
-      <p class="panel-note">Each node's own alerts (at most {{ limit() }} per node and refresh), newest first.</p>
-      @if (waiting()) {
-        <app-state-panel kind="loading" title="Contacting the fog nodes…" />
-      } @else if (!filtered().length) {
-        <app-state-panel [title]="rows().length ? 'No alert matches these filters' : 'No security alert'"
-          [message]="rows().length ? null : 'The reachable nodes have not raised any alert.'" />
-      }
-      <div class="table-wrap" [hidden]="!filtered().length">
-        <table mat-table [dataSource]="dataSource" matSort class="data">
-          <ng-container matColumnDef="alertId">
-            <th mat-header-cell *matHeaderCellDef>Alert ID</th>
-            <td mat-cell *matCellDef="let r" class="mono">{{ r.alert.alertId | shortId }}</td>
-          </ng-container>
-          <ng-container matColumnDef="origin">
-            <th mat-header-cell *matHeaderCellDef mat-sort-header>Origin</th>
-            <td mat-cell *matCellDef="let r">{{ r.alert.originNodeId }}</td>
-          </ng-container>
-          <ng-container matColumnDef="category">
-            <th mat-header-cell *matHeaderCellDef>Attack type</th>
-            <td mat-cell *matCellDef="let r">{{ categoryOf(r) }}</td>
-          </ng-container>
-          <ng-container matColumnDef="sourceIp">
-            <th mat-header-cell *matHeaderCellDef>Source IP</th>
-            <td mat-cell *matCellDef="let r" class="mono">{{ r.alert.sourceIp | na }}</td>
-          </ng-container>
-          <ng-container matColumnDef="destinationIp">
-            <th mat-header-cell *matHeaderCellDef>Destination IP</th>
-            <td mat-cell *matCellDef="let r" class="mono">{{ r.alert.destinationIp | na }}</td>
-          </ng-container>
-          <ng-container matColumnDef="severity">
-            <th mat-header-cell *matHeaderCellDef mat-sort-header>Severity</th>
-            <td mat-cell *matCellDef="let r"><app-severity-badge [severity]="r.alert.severity" /></td>
-          </ng-container>
-          <ng-container matColumnDef="confidence">
-            <th mat-header-cell *matHeaderCellDef mat-sort-header>Confidence</th>
-            <td mat-cell *matCellDef="let r">{{ r.alert.confidence | percent }}</td>
-          </ng-container>
-          <ng-container matColumnDef="createdAt">
-            <th mat-header-cell *matHeaderCellDef mat-sort-header>Detected</th>
-            <td mat-cell *matCellDef="let r">{{ r.alert.createdAt | date: 'yyyy-MM-dd HH:mm:ss' }}</td>
-          </ng-container>
-          <ng-container matColumnDef="assessment">
-            <th mat-header-cell *matHeaderCellDef>Local assessment</th>
-            <td mat-cell *matCellDef="let r"><app-status-badge [label]="assessmentOf(r)" status="info" /></td>
-          </ng-container>
-          <ng-container matColumnDef="collaborative">
-            <th mat-header-cell *matHeaderCellDef>Collaborative status</th>
-            <td mat-cell *matCellDef="let r"><app-status-badge [label]="r.collaborative.label" [status]="r.collaborative.kind" /></td>
-          </ng-container>
-          <tr mat-header-row *matHeaderRowDef="columns; sticky: true"></tr>
-          <tr mat-row *matRowDef="let row; columns: columns" class="clickable" (click)="select(row)"
-              [class.selected]="selected()?.alert?.alertId === row.alert.alertId" tabindex="0"
-              (keydown.enter)="select(row)"></tr>
-        </table>
-        <mat-paginator [pageSizeOptions]="[25, 50, 100]" [pageSize]="25" aria-label="Alert pages" />
-      </div>
-    </section>
+  <section class="panel reveal" style="--i: 3">
+    <div class="panel-head">
+      <h2 class="panel-title">Alerts <span class="count">{{ filtered().length }} of {{ rows().length }}</span></h2>
+      <span class="muted hint">Select an alert for its details and voting rounds.</span>
+    </div>
+    @if (waiting()) {
+      <app-state-panel kind="loading" title="Contacting the fog nodes…" />
+      <app-skeleton class="loading-rows" variant="rows" [count]="4" />
+    } @else if (!filtered().length) {
+      <app-state-panel [title]="rows().length ? 'No alert matches these filters' : 'No security alert'"
+        [message]="rows().length ? null : 'The reachable nodes have not raised any alert.'" />
+    }
+    <div class="table-wrap" [hidden]="!filtered().length">
+      <table mat-table [dataSource]="dataSource" matSort class="data">
+        <ng-container matColumnDef="alertId">
+          <th mat-header-cell *matHeaderCellDef>Alert ID</th>
+          <td mat-cell *matCellDef="let r" class="mono">{{ r.alert.alertId | shortId }}</td>
+        </ng-container>
+        <ng-container matColumnDef="origin">
+          <th mat-header-cell *matHeaderCellDef mat-sort-header>Origin</th>
+          <td mat-cell *matCellDef="let r"><b>{{ r.alert.originNodeId }}</b></td>
+        </ng-container>
+        <ng-container matColumnDef="category">
+          <th mat-header-cell *matHeaderCellDef>Attack type</th>
+          <td mat-cell *matCellDef="let r">{{ categoryOf(r) }}</td>
+        </ng-container>
+        <ng-container matColumnDef="sourceIp">
+          <th mat-header-cell *matHeaderCellDef>Source IP</th>
+          <td mat-cell *matCellDef="let r" class="mono">{{ r.alert.sourceIp | na }}</td>
+        </ng-container>
+        <ng-container matColumnDef="destinationIp">
+          <th mat-header-cell *matHeaderCellDef>Destination IP</th>
+          <td mat-cell *matCellDef="let r" class="mono">{{ r.alert.destinationIp | na }}</td>
+        </ng-container>
+        <ng-container matColumnDef="severity">
+          <th mat-header-cell *matHeaderCellDef mat-sort-header>Severity</th>
+          <td mat-cell *matCellDef="let r"><app-severity-badge [severity]="r.alert.severity" /></td>
+        </ng-container>
+        <ng-container matColumnDef="confidence">
+          <th mat-header-cell *matHeaderCellDef mat-sort-header>Confidence</th>
+          <td mat-cell *matCellDef="let r">{{ r.alert.confidence | percent }}</td>
+        </ng-container>
+        <ng-container matColumnDef="createdAt">
+          <th mat-header-cell *matHeaderCellDef mat-sort-header>Detected</th>
+          <td mat-cell *matCellDef="let r">{{ r.alert.createdAt | date: 'yyyy-MM-dd HH:mm:ss' }}</td>
+        </ng-container>
+        <ng-container matColumnDef="assessment">
+          <th mat-header-cell *matHeaderCellDef>Local assessment</th>
+          <td mat-cell *matCellDef="let r"><app-status-badge [label]="assessmentOf(r)" status="info" /></td>
+        </ng-container>
+        <ng-container matColumnDef="collaborative">
+          <th mat-header-cell *matHeaderCellDef>Collaborative status</th>
+          <td mat-cell *matCellDef="let r"><app-status-badge [label]="r.collaborative.label" [status]="r.collaborative.kind" /></td>
+        </ng-container>
+        <tr mat-header-row *matHeaderRowDef="columns; sticky: true"></tr>
+        <tr mat-row *matRowDef="let row; columns: columns" class="clickable" [class]="'clickable sev-row-' + row.alert.severity"
+            (click)="select(row)" [class.selected]="selected()?.alert?.alertId === row.alert.alertId" tabindex="0"
+            (keydown.enter)="select(row)"></tr>
+      </table>
+      <mat-paginator [pageSizeOptions]="[25, 50, 100]" [pageSize]="25" aria-label="Alert pages" />
+    </div>
+  </section>
 
-    @if (selected(); as row) {
-      <aside class="panel detail" aria-label="Alert details">
-        <header>
-          <h2 class="panel-title">{{ row.alert.title }}</h2>
-          <button mat-icon-button type="button" (click)="selected.set(null)" aria-label="Close details">
-            <app-icon name="close" /></button>
-        </header>
+  @if (selected(); as row) {
+    <app-side-panel label="Alert details" (closed)="selected.set(null)">
+      <header class="detail-hero" [class]="'detail-hero sev-' + row.alert.severity">
+        <div class="eyebrow">{{ categories[row.alert.category] }} · {{ row.alert.originNodeId }}</div>
+        <h2>{{ row.alert.title }}</h2>
         <div class="status-line">
           <app-severity-badge [severity]="row.alert.severity" />
           @if (row.confirmed) {
@@ -105,8 +125,10 @@
             <app-status-badge [label]="row.collaborative.label" [status]="row.collaborative.kind" />
           }
         </div>
-        <p>{{ row.alert.description || 'No description.' }}</p>
-        <dl>
+      </header>
+      <div class="detail-body">
+        <p class="description">{{ row.alert.description || 'No description.' }}</p>
+        <dl class="kv">
           <dt>Alert ID</dt><dd class="mono">{{ row.alert.alertId }}</dd>
           <dt>Origin node</dt><dd>{{ row.alert.originNodeId }}</dd>
           <dt>Rule</dt><dd class="mono">{{ row.alert.ruleId }}</dd>
@@ -117,17 +139,17 @@
           <dt>Activity</dt><dd>{{ row.alert.firstSeen | date: 'mediumTime' }} – {{ row.alert.lastSeen | date: 'mediumTime' }}</dd>
           <dt>Related events</dt><dd>{{ row.alert.eventIds.length }}</dd>
         </dl>
-        <h3>Voting rounds ({{ row.alert.originNodeId }}'s results)</h3>
+        <h3><app-icon name="voting" [size]="16" /> Voting rounds ({{ row.alert.originNodeId }}'s results)</h3>
         @for (round of selectedRounds(); track round.roundId) {
           <div class="round">
-            Round {{ round.round }}: <app-status-badge [label]="round.status.replace('_', ' ')" [status]="round.status" />
-            {{ round.confirmCount }} confirm · {{ round.rejectCount }} reject · {{ round.abstainCount }} abstain
-            (quorum {{ round.quorum }}){{ round.outcome ? ' — ' + round.outcome : '' }}
+            <div class="round-head">Round {{ round.round }}: <app-status-badge [label]="round.status.replace('_', ' ')" [status]="round.status" />
+              <span class="muted">(quorum {{ round.quorum }}){{ round.outcome ? ' — ' + round.outcome : '' }}</span></div>
+            <app-vote-bar [round]="round" />
           </div>
         } @empty { <p class="muted">No voting round reported by the origin node.</p> }
-        <h3>Evidence</h3>
+        <h3><app-icon name="layers" [size]="16" /> Evidence</h3>
         <pre class="mono">{{ row.alert.evidence | json }}</pre>
-      </aside>
-    }
-  </div>
+      </div>
+    </app-side-panel>
+  }
 </div>

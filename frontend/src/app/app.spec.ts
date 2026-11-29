@@ -25,7 +25,7 @@ describe('App shell', () => {
     await fixture.whenStable();
     const page = (fixture.nativeElement as HTMLElement).textContent!.replace(/\s+/g, ' ');
 
-    for (const label of ['Overview', 'Fog nodes', 'Security events', 'Security alerts', 'Collaborative voting', 'System health']) {
+    for (const label of ['Overview', 'Nodes', 'Events', 'Alerts', 'Voting', 'Health']) {
       expect(page).toContain(label);
     }
     expect(page).toContain('FOG-01');

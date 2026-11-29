@@ -1,43 +1,35 @@
-import { BreakpointObserver } from '@angular/cdk/layout';
-import { Component, DestroyRef, inject, signal } from '@angular/core';
-import { toSignal } from '@angular/core/rxjs-interop';
-import { MatSidenavModule } from '@angular/material/sidenav';
-import { ActivatedRoute, NavigationEnd, Router, RouterOutlet } from '@angular/router';
-import { filter, map } from 'rxjs';
+import { Component, DestroyRef, ElementRef, inject, signal, viewChild } from '@angular/core';
+import { NavigationStart, Router, RouterOutlet } from '@angular/router';
+import { filter } from 'rxjs';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { MonitoringService } from './core/services/monitoring.service';
+import { NodeDiscoveryService } from './core/services/node-discovery.service';
+import { FooterComponent } from './layout/footer/footer';
 import { HeaderComponent } from './layout/header/header';
 import { SidebarComponent } from './layout/sidebar/sidebar';
 
 @Component({
   selector: 'app-root',
-  imports: [RouterOutlet, MatSidenavModule, SidebarComponent, HeaderComponent],
+  imports: [RouterOutlet, SidebarComponent, HeaderComponent, FooterComponent],
   templateUrl: './app.html',
   styleUrl: './app.scss',
 })
 export class App {
-  private readonly router = inject(Router);
-  private readonly route = inject(ActivatedRoute);
   private readonly monitoring = inject(MonitoringService);
-  protected readonly narrow = toSignal(
-    inject(BreakpointObserver).observe('(max-width: 960px)').pipe(map((state) => state.matches)),
-    { initialValue: false },
-  );
+  protected readonly discovery = inject(NodeDiscoveryService);
   protected readonly menuOpen = signal(false);
-  protected readonly title = toSignal(
-    this.router.events.pipe(
-      filter((event) => event instanceof NavigationEnd),
-      map(() => {
-        let route = this.route.snapshot;
-        while (route.firstChild) route = route.firstChild;
-        return (route.data['title'] as string | undefined) ?? 'FogShield';
-      }),
-    ),
-    { initialValue: 'FogShield' },
-  );
+  private readonly main = viewChild.required<ElementRef<HTMLElement>>('main');
 
   constructor() {
     this.monitoring.start();
     inject(DestroyRef).onDestroy(() => this.monitoring.stop());
+    // Leaving a page closes the navigation drawer.
+    inject(Router).events.pipe(filter((event) => event instanceof NavigationStart), takeUntilDestroyed())
+      .subscribe(() => this.menuOpen.set(false));
+  }
+
+  protected skipToContent(): void {
+    this.main().nativeElement.focus();
   }
 }

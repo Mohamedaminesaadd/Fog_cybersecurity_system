@@ -1,0 +1,80 @@
+@use '@angular/material' as mat;
+
+// Angular Material in the FogShield dark theme: the generated M3 theme, with its system
+// colours mapped onto the brand palette (see _tokens.scss).
+html {
+  color-scheme: dark;
+  @include mat.theme((
+    color: (primary: mat.$red-palette, tertiary: mat.$blue-palette, theme-type: dark),
+    typography: (plain-family: ('Inter', 'Segoe UI', system-ui, sans-serif),
+                 brand-family: ('Inter', 'Segoe UI', system-ui, sans-serif)),
+    density: -1,
+  ));
+  @include mat.theme-overrides((
+    primary: #e50914,
+    on-primary: #ffffff,
+    primary-container: #3b0a0e,
+    on-primary-container: #ffdad7,
+    secondary-container: #2a2b36,
+    on-secondary-container: #ffffff,
+    background: #08090d,
+    on-background: #ffffff,
+    surface: #14151b,
+    on-surface: #ffffff,
+    on-surface-variant: #a1a1aa,
+    surface-container-lowest: #08090d,
+    surface-container-low: #14151b,
+    surface-container: #1c1d25,
+    surface-container-high: #23242e,
+    surface-container-highest: #2a2b36,
+    outline: rgba(255, 255, 255, 0.24),
+    outline-variant: rgba(255, 255, 255, 0.08),
+    error: #ff5a60,
+  ));
+}
+
+// Component tokens
+:root {
+  --mat-table-background-color: transparent;
+  --mat-table-header-headline-color: var(--fs-text-muted);
+  --mat-table-row-item-label-text-color: var(--fs-text-soft);
+  --mat-table-row-item-outline-color: var(--fs-border);
+  --mat-sort-arrow-color: var(--fs-text-muted);
+  --mat-paginator-container-background-color: transparent;
+  --mat-paginator-container-text-color: var(--fs-text-muted);
+  --mat-form-field-outlined-container-shape: 10px;
+  --mat-form-field-outlined-outline-color: var(--fs-border-strong);
+  --mat-form-field-outlined-hover-outline-color: rgba(255, 255, 255, 0.32);
+  --mat-form-field-outlined-focus-outline-color: var(--fs-blue);
+  --mat-form-field-outlined-focus-label-text-color: var(--fs-blue);
+  --mat-form-field-outlined-label-text-color: var(--fs-text-muted);
+  --mat-form-field-outlined-input-text-color: var(--fs-text);
+  --mat-select-panel-background-color: var(--fs-elevated);
+  --mat-select-enabled-trigger-text-color: var(--fs-text);
+  --mat-option-selected-state-layer-color: rgba(229, 9, 20, 0.18);
+  --mat-button-filled-container-shape: 8px;
+  --mat-button-outlined-container-shape: 8px;
+  --mat-button-outlined-outline-color: var(--fs-border-strong);
+  --mat-button-toggle-shape: 999px;
+  --mat-button-toggle-height: 36px;
+  --mat-button-toggle-label-text-size: 13px;
+  --mat-button-toggle-divider-color: var(--fs-border-strong);
+  --mat-button-toggle-selected-state-background-color: #ffffff;
+  --mat-button-toggle-selected-state-text-color: #08090d;
+  --mat-button-toggle-text-color: var(--fs-text-soft);
+  --mat-tooltip-container-color: var(--fs-elevated);
+  --mat-tooltip-supporting-text-color: var(--fs-text);
+}
+
+// Fields read as dark inputs rather than bare outlines.
+.mat-mdc-form-field .mat-mdc-text-field-wrapper { background: rgba(255, 255, 255, 0.03); border-radius: 10px; }
+.mat-mdc-select-panel { border: 1px solid var(--fs-border-strong); }
+.mat-mdc-tooltip .mat-mdc-tooltip-surface { border: 1px solid var(--fs-border-strong); font-size: 12px; }
+
+// A compact field, for toolbars (the refresh interval).
+.fs-compact {
+  --mat-form-field-container-height: 36px;
+  --mat-form-field-container-vertical-padding: 6px;
+  --mat-form-field-container-text-size: 13px;
+  --mat-select-trigger-text-size: 13px;
+}

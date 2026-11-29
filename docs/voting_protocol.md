@@ -173,23 +173,67 @@ restarted node finds it in its database instead of casting a new one.
 
 ## How a node decides its vote
 
-The default `LocalEvidenceEvaluator` compares the alert with the node's own
-data, over the alert's evidence span widened by `evidence_window_seconds`
+The default `LocalEvidenceEvaluator` (`fog_agent/voting/evidence.py`)
+compares the alert with the node's own data about the alert's source
+address, over the alert's evidence span widened by `evidence_window_seconds`
 (15 min) on each side. Both sides use event time (when the activity
 happened), not detection time, so an alert detected late, e.g. while
-importing a backlog, still corroborates:
+importing a backlog, still corroborates. Events and alerts outside that
+window never influence the vote.
+
+It reads the node's own Suricata and Zeek events with the same helpers as
+the detection rules ([detection.md](detection.md)), and looks for
+**indicators**: kinds of suspicious observation about the source. An
+indicator is **relevant** when it describes the kind of activity the alert
+reports (its category); otherwise it is only **supporting**.
+
+| Alert category | Relevant indicators (this node's own events) |
+|---|---|
+| `repeated_connections` | ≥ 5 failed connections from the source to the alert's service (destination port and protocol), on any local host |
+| `traffic_anomaly` | ≥ 5 ports with failed connections on one local host; failed connections to ≥ 5 local hosts; ≥ 5 protocol anomalies other than the ignored checksum ones. Only the kinds the alert claims in `evidence.indicators`, when it names them |
+| `suspicious_dns` | ≥ 2 query names flagged by the `suspicious_dns` name test; ≥ 5 NXDOMAIN answers; ≥ 10 names under one parent domain (reverse-DNS names excluded) |
+| `ids_signature` | Suricata alerts with the alert's `evidence.signature_id`; other Suricata alerts at or above `suricata_alerts.min_severity` |
+| `other` | none |
+
+Supporting indicators, for every category: Zeek notices about the source,
+Suricata alerts of at least medium severity (not for `ids_signature`, whose
+own input they are), and the node's own alerts on the source of another
+category. They follow the local detector's notion of independent
+corroboration, but never confirm on their own: another kind of activity
+does not show that the reported one happened.
+
+Failed means Zeek `conn_state` in `S0 REJ RSTOS0 RSTRH SH SHR`, or a
+Suricata flow with no packet back to the client. Connections reported by
+both sensors are counted once. Event volume is **never** an indicator:
+any number of ordinary connections from a source leads to `abstain`.
+
+The checks run in this order; the first that applies decides:
 
 | This node | Vote |
 |---|---|
 | the alert has no source address | `abstain` |
 | the source is in its `DETECTION__ALLOWLIST` (known legitimate) | `reject` |
-| it raised an alert of its own on that source | `confirm` (evidence: those alert IDs) |
-| it saw traffic from the source but detected nothing | `abstain` (evidence: event count and sample) |
-| it saw no traffic from the source | `abstain` |
+| the alert is a `suspicious_dns` alert whose only claim is suspicious names, every one under `DETECTION__SUSPICIOUS_DNS__IGNORED_SUFFIXES` (reverse DNS by default), with its name list complete | `reject` (known false positive) |
+| it raised an alert of its own on the source, of the **same category**, overlapping the window | `confirm` (evidence: those alert IDs) |
+| ≥ 2 indicator kinds, at least one of them relevant | `confirm` (evidence: the supporting event and alert IDs) |
+| a single indicator, or only supporting ones | `abstain` (evidence: what was found and why it is not enough) |
+| traffic from the source, but no indicator | `abstain` (evidence: event count and sample) |
+| no traffic from the source | `abstain` |
 
-Seeing benign-looking traffic is **not** treated as evidence against an
-alert raised elsewhere: nodes watch different networks and an attacker may
-target only one. The evaluator is pluggable (`VoteEvaluator`).
+Seeing benign-looking traffic, or nothing at all, is **not** treated as
+evidence against an alert raised elsewhere: nodes watch different networks
+and an attacker may target only one. `reject` needs a positive reason (an
+allowlist entry, or a documented false-positive pattern in the alert's own
+evidence). The thresholds above are `EvidenceThresholds` defaults, chosen
+below the detection rules' own thresholds because an indicator only
+corroborates; they are not tuned on real traffic.
+
+Every vote's `evidence.summary` (≤ 500 characters) states the decision, the
+period examined, the indicators found and why they do or do not suffice;
+`related_event_ids` and `related_alert_ids` (at most 10 each by default, never
+more than 20) list the node's own records behind it, taking from every
+indicator in turn; `observed_events` is the number of events examined. The
+evaluator is pluggable (`VoteEvaluator`).
 
 ## Persistence
 
@@ -258,10 +302,13 @@ curl http://10.8.0.1:8800/rounds/<round_id>              # FOG-01's own result a
    offline means no result (`insufficient_participation`). Lowering
    `VOTING__QUORUM_RATIO` accepts fewer votes, at the price of trusting a
    single peer.
-7. **Simple evidence.** The default evaluator only correlates by source IP
-   and time. Most votes will be `abstain`, `reject` only comes from an
-   allowlist, and a spoofed source address can produce misleading
-   corroboration.
+7. **Heuristic evidence.** The default evaluator correlates by source IP,
+   time window and category, with untuned thresholds. A node that watches
+   different traffic will often `abstain`; `reject` only comes from the
+   allowlist and one documented false-positive pattern (most false
+   positives cannot be proven from the fields available); a spoofed source
+   address can produce misleading corroboration; and indicators derived
+   from the same sensor logs are not fully independent of each other.
 8. **Concurrent openings** merge deterministically only between nodes that
    received all the announcements.
 9. **Only the origin reopens rounds** automatically. If it is down when a

@@ -1,25 +1,25 @@
 <div class="page">
-  <p class="muted" style="margin: 0">
-    Each fog node counts the votes it received and computes its own result; this page only displays those results.
-    It never votes, coordinates or decides. Nodes can disagree when they did not receive the same votes.
-  </p>
+  <app-page-header eyebrow="Collaborative voting" icon="voting" title="Collaborative voting"
+    subtitle="Each fog node counts the votes it received and computes its own result; this page only displays those results. It never votes, coordinates or decides. Nodes can disagree when they did not receive the same votes." />
 
-  <section class="grid grid-kpi" aria-label="Voting figures">
-    <app-kpi-card label="Voting rounds" [value]="metrics().rounds" note="distinct rounds known" />
-    <app-kpi-card label="Open" [value]="open()" tone="warn" note="provisional or quorum reached" />
-    <app-kpi-card label="Final: confirmed" [value]="metrics().finalOutcomes.confirmed" tone="ok" />
-    <app-kpi-card label="Final: rejected" [value]="metrics().finalOutcomes.rejected" tone="info" />
-    <app-kpi-card label="Final: inconclusive" [value]="metrics().finalOutcomes.inconclusive" />
-    <app-kpi-card label="No result" [value]="metrics().roundStatuses.insufficient_participation" tone="bad"
-      note="insufficient participation" />
+  <section class="grid grid-kpi reveal" style="--i: 1" aria-label="Voting figures">
+    <app-kpi-card label="Voting rounds" [value]="metrics().rounds" note="distinct rounds known" icon="voting" />
+    <app-kpi-card label="Open" [value]="open()" tone="warn" note="provisional or quorum reached" icon="timer" />
+    <app-kpi-card label="Final: confirmed" [value]="metrics().finalOutcomes.confirmed" tone="bad" icon="shield-check"
+      note="threat confirmed by peers" />
+    <app-kpi-card label="Final: rejected" [value]="metrics().finalOutcomes.rejected" tone="info" icon="x-circle" />
+    <app-kpi-card label="Final: inconclusive" [value]="metrics().finalOutcomes.inconclusive" icon="info" />
+    <app-kpi-card label="No result" [value]="metrics().roundStatuses.insufficient_participation" tone="neutral"
+      note="insufficient participation" icon="users" />
   </section>
 
   @if (waiting()) {
     <app-state-panel kind="loading" title="Contacting the fog nodes…" />
+    <app-skeleton variant="tiles" [count]="3" />
   } @else if (!allRows().length) {
     <app-state-panel title="No voting round" message="The reachable nodes report no voting round yet." />
   } @else {
-    <section class="grid grid-2">
+    <section class="grid grid-2 reveal" style="--i: 2">
       <div class="panel">
         <h2 class="panel-title">Votes per round</h2>
         <p class="panel-note">As counted by each round's origin node (latest 20 rounds).</p>
@@ -32,43 +32,26 @@
       </div>
     </section>
 
-    <section class="panel">
-      <div class="toolbar">
-        <h2 class="panel-title" style="margin: 0">Rounds</h2>
-        <mat-button-toggle-group [value]="view()" (change)="view.set($event.value)" aria-label="Whose results">
+    <section class="section reveal" style="--i: 3">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">Rounds <span class="count">{{ rows().length }}</span></h2>
+          <p class="section-note">The bar shows the votes counted over the eligible voters; the white tick marks the quorum.</p>
+        </div>
+        <mat-button-toggle-group [value]="view()" (change)="setView($event.value)" aria-label="Whose results">
           <mat-button-toggle value="origin">Origin node's result</mat-button-toggle>
           <mat-button-toggle value="all">Every node's result</mat-button-toggle>
         </mat-button-toggle-group>
       </div>
-      <div class="table-wrap">
-        <table class="data mat-mdc-table">
-          <thead>
-            <tr><th>Alert</th><th>Round</th><th>Computed by</th><th>Participating</th><th>Confirm</th><th>Reject</th>
-                <th>Abstain</th><th>Quorum</th><th>Status</th><th>Provisional result</th><th>Final result</th><th>Closes</th></tr>
-          </thead>
-          <tbody>
-            @for (row of rows(); track row.round.roundId + row.round.computedBy) {
-              <tr>
-                <td class="mono" [title]="row.round.alertId">{{ row.round.alertId | shortId: 10 }}</td>
-                <td>{{ row.round.round }}</td>
-                <td>{{ row.round.computedBy }}</td>
-                <td class="voters">{{ row.participating.join(', ') || 'none' }}
-                  @if (row.missing.length) { <span class="muted"> · missing {{ row.missing.join(', ') }}</span> }</td>
-                <td>{{ row.round.confirmCount }}</td>
-                <td>{{ row.round.rejectCount }}</td>
-                <td>{{ row.round.abstainCount }}</td>
-                <td>{{ row.participating.length }}/{{ row.round.quorum }}
-                  <app-status-badge [label]="row.quorumReached ? 'reached' : 'not reached'"
-                    [status]="row.quorumReached ? 'ok' : 'unknown'" /></td>
-                <td><app-status-badge [label]="row.round.status.replace('_', ' ')" [status]="row.round.status" /></td>
-                <td class="provisional">{{ row.provisionalResult ? row.provisionalResult + ' (may change)' : '—' }}</td>
-                <td class="final">{{ row.finalResult ?? '—' }}</td>
-                <td>{{ row.round.closesAt | date: 'HH:mm:ss' }}</td>
-              </tr>
-            }
-          </tbody>
-        </table>
+      <div class="rounds">
+        @for (row of visibleRows(); track row.round.roundId + row.round.computedBy) {
+          <app-round-tile [row]="row" />
+        }
       </div>
+      @if (visibleRows().length < rows().length) {
+        <button type="button" class="btn btn-quiet btn-sm more" (click)="shown.set(shown() + batch)">
+          Show more ({{ rows().length - visibleRows().length }} not shown)</button>
+      }
     </section>
   }
 </div>

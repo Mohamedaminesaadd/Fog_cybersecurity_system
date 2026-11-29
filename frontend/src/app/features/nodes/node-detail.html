@@ -1,14 +1,34 @@
 <div class="page">
-  <a routerLink="/nodes">← All nodes</a>
+  <a routerLink="/nodes" class="back"><app-icon name="arrow-left" [size]="16" /> All nodes</a>
   @if (state(); as s) {
+    <section class="node-hero" [class.offline]="s.health !== null && !online()" [class.online]="online()">
+      <span class="numeral" aria-hidden="true">{{ numeral() }}</span>
+      <div class="hero-text">
+        <div class="eyebrow"><app-icon name="nodes" [size]="15" /> Fog node · {{ s.node.host }}</div>
+        <h1>{{ s.node.id }}
+          <app-status-badge [label]="s.health === null ? 'checking…' : online() ? 'online' : 'offline'"
+            [status]="s.health === null ? 'unknown' : online() ? 'online' : 'offline'" [pulse]="true" /></h1>
+        <p class="lede">{{ health()?.nodeName | na }} · version {{ health()?.version | na }} ·
+          up {{ health()?.uptimeSeconds | duration }}</p>
+        <div class="quick">
+          <div><span>Response time</span><b>{{ s.health?.latencyMs | na: ' ms' }}</b></div>
+          <div><span>Peers online</span><b>{{ health() ? health()!.peersOnline + '/' + health()!.peersTotal : 'N/A' }}</b></div>
+          <div><span>Publish queue</span><b>{{ status()?.publishQueue | na }}</b></div>
+          <div><span>Last answer</span><b>{{ s.lastSuccess | ago: clock.now() }}</b></div>
+        </div>
+      </div>
+    </section>
+
+    @if (!online() && s.lastSuccess) {
+      <div class="notice" role="status">Not answering. The figures below are from its last answer, {{ s.lastSuccess | ago: clock.now() }}.</div>
+    }
+    @if (s.health?.error; as error) { <div class="notice notice-bad" role="alert">{{ error }}</div> }
+    @for (problem of health()?.problems ?? []; track problem) { <div class="notice" role="status">{{ problem }}</div> }
+
     <section class="grid grid-2">
-      <div class="panel">
-        <h2 class="panel-title">{{ s.node.id }} <app-status-badge
-          [label]="s.health === null ? 'checking…' : online() ? 'online' : 'offline'" /></h2>
-        @if (!online() && s.lastSuccess) {
-          <p class="stale">Not answering. The figures below are from its last answer, {{ s.lastSuccess | ago: clock.now() }}.</p>
-        }
-        <dl>
+      <div class="panel reveal" style="--i: 1">
+        <h2 class="panel-title"><app-icon name="info" [size]="18" /> Identity</h2>
+        <dl class="kv">
           <dt>API</dt><dd class="mono">{{ s.node.baseUrl }}</dd>
           <dt>Name</dt><dd>{{ health()?.nodeName | na }}</dd>
           <dt>Version</dt><dd>{{ health()?.version | na }}</dd>
@@ -20,55 +40,57 @@
           <dt>Response time</dt><dd>{{ s.health?.latencyMs | na: ' ms' }}</dd>
           <dt>Publish queue</dt><dd>{{ status()?.publishQueue | na }}</dd>
         </dl>
-        @if (s.health?.error; as error) { <p class="stale" role="alert">{{ error }}</p> }
-        @for (problem of health()?.problems ?? []; track problem) { <p class="stale">{{ problem }}</p> }
       </div>
-      <div class="panel">
-        <h2 class="panel-title">Peers, as {{ s.node.id }} sees them</h2>
+      <div class="panel reveal" style="--i: 2">
+        <h2 class="panel-title"><app-icon name="network" [size]="18" /> Peers, as {{ s.node.id }} sees them</h2>
         @if (peers().length) {
-          <table class="data mat-mdc-table">
-            <thead><tr><th>Node</th><th>Address</th><th>Status</th><th>Last seen</th><th>Last error</th></tr></thead>
-            <tbody>
-              @for (peer of peers(); track peer.nodeId) {
-                <tr>
-                  <td>{{ peer.nodeId }}{{ peer.isSelf ? ' (itself)' : '' }}</td>
-                  <td class="mono">{{ peer.address }}:{{ peer.port }}</td>
-                  <td><app-status-badge [label]="peer.status" /></td>
-                  <td>{{ peer.lastSeen | ago: clock.now() }}</td>
-                  <td class="muted">{{ peer.lastError | na }}</td>
-                </tr>
-              }
-            </tbody>
-          </table>
+          <div class="table-wrap">
+            <table class="data">
+              <thead><tr><th>Node</th><th>Address</th><th>Status</th><th>Last seen</th><th>Last error</th></tr></thead>
+              <tbody>
+                @for (peer of peers(); track peer.nodeId) {
+                  <tr>
+                    <td><b>{{ peer.nodeId }}</b>{{ peer.isSelf ? ' (itself)' : '' }}</td>
+                    <td class="mono">{{ peer.address }}:{{ peer.port }}</td>
+                    <td><app-status-badge [label]="peer.status" /></td>
+                    <td>{{ peer.lastSeen | ago: clock.now() }}</td>
+                    <td class="muted">{{ peer.lastError | na }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
         } @else {
           <app-state-panel title="N/A" [message]="'No peer information (GET /nodes) from this node' + (s.peers?.error ? ': ' + s.peers?.error : '.')" />
         }
         @if (health(); as h) {
-          <p class="panel-note">Outbox (messages waiting for a peer):
+          <p class="panel-note outbox">Outbox (messages waiting for a peer):
             @for (entry of h.outbox | keyvalue; track entry.key) { {{ entry.key }}: {{ entry.value }} } @empty { empty }</p>
         }
       </div>
     </section>
 
     <section class="grid grid-2">
-      <div class="panel">
-        <h2 class="panel-title">Components</h2>
+      <div class="panel reveal" style="--i: 3">
+        <h2 class="panel-title"><app-icon name="layers" [size]="18" /> Components</h2>
         @if (status(); as st) {
-          <table class="data mat-mdc-table">
-            <thead><tr><th>Component</th><th>State</th><th>Restarts</th><th>Last error</th></tr></thead>
-            <tbody>
-              @for (c of st.components; track c.name) {
-                <tr><td>{{ c.name }}</td><td><app-status-badge [label]="c.state" /></td><td>{{ c.restarts }}</td>
-                    <td class="muted">{{ c.lastError | na }}</td></tr>
-              }
-            </tbody>
-          </table>
+          <div class="table-wrap">
+            <table class="data">
+              <thead><tr><th>Component</th><th>State</th><th>Restarts</th><th>Last error</th></tr></thead>
+              <tbody>
+                @for (c of st.components; track c.name) {
+                  <tr><td class="mono">{{ c.name }}</td><td><app-status-badge [label]="c.state" /></td><td>{{ c.restarts }}</td>
+                      <td class="muted">{{ c.lastError | na }}</td></tr>
+                }
+              </tbody>
+            </table>
+          </div>
         } @else { <app-state-panel title="N/A" message="This node did not answer GET /status." /> }
       </div>
-      <div class="panel">
-        <h2 class="panel-title">Counters</h2>
+      <div class="panel reveal" style="--i: 4">
+        <h2 class="panel-title"><app-icon name="gauge" [size]="18" /> Counters</h2>
         @if (status(); as st) {
-          <dl>
+          <dl class="kv counters">
             @for (entry of st.storage | keyvalue; track entry.key) { <dt>stored {{ entry.key }}</dt><dd>{{ entry.value | na }}</dd> }
             @for (entry of st.pipeline | keyvalue; track entry.key) { <dt>{{ entry.key }} (since start)</dt><dd>{{ entry.value | na }}</dd> }
             @for (collector of st.collectors | keyvalue; track collector.key) {

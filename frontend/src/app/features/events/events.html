@@ -1,5 +1,14 @@
 <div class="page">
-  <form class="panel filters" [formGroup]="form" (ngSubmit)="search()" aria-label="Event filters">
+  <app-page-header eyebrow="Security events" icon="events" title="Security events"
+    [subtitle]="'Each node applies the filters to its own events and returns at most ' + pageLimit() + ' per request, newest first. Raw sensor records stay on the nodes.'">
+    <mat-button-toggle-group [value]="view()" (change)="view.set($event.value)" aria-label="Presentation">
+      <mat-button-toggle value="timeline"><app-icon name="timeline" [size]="16" /> Timeline</mat-button-toggle>
+      <mat-button-toggle value="table"><app-icon name="table" [size]="16" /> Table</mat-button-toggle>
+    </mat-button-toggle-group>
+  </app-page-header>
+
+  <form class="filters reveal" style="--i: 1" [formGroup]="form" (ngSubmit)="search()" aria-label="Event filters">
+    <span class="filters-label"><app-icon name="filter" [size]="16" /> Filters</span>
     <mat-form-field appearance="outline" subscriptSizing="dynamic">
       <mat-label>Nodes</mat-label>
       <mat-select formControlName="nodes" multiple>
@@ -18,6 +27,12 @@
       <input matInput formControlName="eventType" placeholder="e.g. suricata.alert" />
     </mat-form-field>
     <mat-form-field appearance="outline" subscriptSizing="dynamic">
+      <mat-label>Time range</mat-label>
+      <mat-select formControlName="range">
+        @for (range of ranges; track range.label; let i = $index) { <mat-option [value]="i">{{ range.label }}</mat-option> }
+      </mat-select>
+    </mat-form-field>
+    <mat-form-field appearance="outline" subscriptSizing="dynamic">
       <mat-label>Protocol</mat-label>
       <input matInput formControlName="protocol" placeholder="e.g. tcp" />
     </mat-form-field>
@@ -31,77 +46,110 @@
       <input matInput formControlName="destinationIp" />
       @if (form.controls.destinationIp.hasError('ip')) { <mat-error>Not an IP address</mat-error> }
     </mat-form-field>
-    <mat-form-field appearance="outline" subscriptSizing="dynamic">
-      <mat-label>Time range</mat-label>
-      <mat-select formControlName="range">
-        @for (range of ranges; track range.label; let i = $index) { <mat-option [value]="i">{{ range.label }}</mat-option> }
-      </mat-select>
-    </mat-form-field>
-    <button mat-flat-button type="submit" [disabled]="loading()">Apply</button>
+    <button class="btn btn-primary btn-sm apply" type="submit" [disabled]="loading()">
+      <app-icon name="filter" [size]="15" /> Apply</button>
   </form>
 
   @for (failure of failures(); track failure.nodeId) {
-    <div class="notice" role="alert">{{ failure.nodeId }}: {{ failure.error }}. Its events are missing; the other nodes are shown.</div>
+    <div class="notice notice-bad" role="alert">{{ failure.nodeId }}: {{ failure.error }}. Its events are missing; the other nodes are shown.</div>
   }
   @if (skipped().length) {
     <div class="notice" role="status">Not queried (offline): {{ skipped().join(', ') }}.</div>
   }
 
-  <section class="panel">
-    <h2 class="panel-title">Events <span class="muted">({{ events().length }} loaded)</span></h2>
-    <p class="panel-note">Each node applies the filters to its own events and returns at most {{ pageLimit() }}
-      per request, newest first ("Load older events" continues). Raw sensor records stay on the nodes.</p>
+  <section class="panel reveal" style="--i: 2">
+    <div class="panel-head">
+      <h2 class="panel-title">Events <span class="count">{{ events().length }} loaded</span></h2>
+      @if (fetchedAt(); as at) { <span class="muted fetched">Fetched at {{ at | date: 'HH:mm:ss' }}</span> }
+    </div>
     @if (loading() && !events().length) {
       <app-state-panel kind="loading" title="Querying the fog nodes…" />
+      <app-skeleton class="loading-rows" variant="rows" [count]="4" />
     } @else if (loaded() && !events().length) {
       <app-state-panel title="No event matches" message="No reachable node holds events matching these filters." />
     }
-    <div class="table-wrap" [hidden]="!events().length">
-      <table mat-table [dataSource]="dataSource" matSort class="data">
-        <ng-container matColumnDef="eventId">
-          <th mat-header-cell *matHeaderCellDef>Event ID</th>
-          <td mat-cell *matCellDef="let e" class="mono" [title]="e.eventId">{{ e.eventId | shortId }}</td>
-        </ng-container>
-        <ng-container matColumnDef="nodeId">
-          <th mat-header-cell *matHeaderCellDef mat-sort-header>Node</th>
-          <td mat-cell *matCellDef="let e">{{ e.nodeId }}</td>
-        </ng-container>
-        <ng-container matColumnDef="timestamp">
-          <th mat-header-cell *matHeaderCellDef mat-sort-header>Timestamp</th>
-          <td mat-cell *matCellDef="let e">{{ e.timestamp | date: 'yyyy-MM-dd HH:mm:ss' }}</td>
-        </ng-container>
-        <ng-container matColumnDef="source">
-          <th mat-header-cell *matHeaderCellDef mat-sort-header>Source</th>
-          <td mat-cell *matCellDef="let e">{{ e.source }}</td>
-        </ng-container>
-        <ng-container matColumnDef="eventType">
-          <th mat-header-cell *matHeaderCellDef mat-sort-header>Event type</th>
-          <td mat-cell *matCellDef="let e">{{ e.eventType }}</td>
-        </ng-container>
-        <ng-container matColumnDef="sourceIp">
-          <th mat-header-cell *matHeaderCellDef mat-sort-header>Source IP</th>
-          <td mat-cell *matCellDef="let e" class="mono">{{ e.sourceIp | na }}</td>
-        </ng-container>
-        <ng-container matColumnDef="destinationIp">
-          <th mat-header-cell *matHeaderCellDef mat-sort-header>Destination IP</th>
-          <td mat-cell *matCellDef="let e" class="mono">{{ e.destinationIp | na }}</td>
-        </ng-container>
-        <ng-container matColumnDef="protocol">
-          <th mat-header-cell *matHeaderCellDef mat-sort-header>Protocol</th>
-          <td mat-cell *matCellDef="let e">{{ e.protocol | na }}</td>
-        </ng-container>
-        <ng-container matColumnDef="severity">
-          <th mat-header-cell *matHeaderCellDef>Severity</th>
-          <td mat-cell *matCellDef="let e"><app-severity-badge [severity]="e.severity" /></td>
-        </ng-container>
-        <tr mat-header-row *matHeaderRowDef="columns; sticky: true"></tr>
-        <tr mat-row *matRowDef="let row; columns: columns"></tr>
-      </table>
-      <mat-paginator [pageSizeOptions]="[25, 50, 100]" [pageSize]="25" aria-label="Events pages" />
-    </div>
-    @if (canLoadOlder()) {
-      <button mat-stroked-button type="button" (click)="loadOlder()" [disabled]="loading()">Load older events</button>
+
+    @if (view() === 'timeline') {
+      <ol class="timeline" [hidden]="!events().length" aria-label="Events, newest first">
+        @for (group of days(); track group.key) {
+          <li class="day">
+            <h3 class="day-label">{{ group.day | date: 'EEEE d MMMM y' }} <span class="count">{{ group.events.length }}</span></h3>
+            <ol>
+              @for (e of group.events; track e.eventId) {
+                <li class="event" [class]="'event sev-' + (e.severity ?? 'none')">
+                  <time class="when" [attr.datetime]="e.timestamp.toISOString()">{{ e.timestamp | date: 'HH:mm:ss' }}</time>
+                  <span class="marker" aria-hidden="true"></span>
+                  <div class="card">
+                    <div class="line1">
+                      <span class="source" [class]="'source src-' + e.source">{{ e.source }}</span>
+                      <b class="type">{{ e.eventType }}</b>
+                      @if (e.severity) { <app-severity-badge [severity]="e.severity" /> }
+                    </div>
+                    <div class="flow mono">{{ e.sourceIp | na }}{{ e.sourcePort ? ':' + e.sourcePort : '' }}
+                      <app-icon name="arrow-right" [size]="13" />
+                      {{ e.destinationIp | na }}{{ e.destinationPort ? ':' + e.destinationPort : '' }}
+                      <span class="proto">{{ e.protocol | na }}</span></div>
+                    <div class="line3"><span class="chip">{{ e.nodeId }}</span>
+                      <span class="mono dim" [title]="e.eventId">{{ e.eventId | shortId }}</span></div>
+                  </div>
+                </li>
+              }
+            </ol>
+          </li>
+        }
+      </ol>
+      @if (shown() < events().length) {
+        <button class="btn btn-quiet btn-sm more" type="button" (click)="showMore()">
+          Show {{ nextBatch() }} more ({{ events().length - shown() }} not shown)</button>
+      }
+    } @else {
+      <div class="table-wrap" [hidden]="!events().length">
+        <table mat-table [dataSource]="dataSource" matSort class="data">
+          <ng-container matColumnDef="eventId">
+            <th mat-header-cell *matHeaderCellDef>Event ID</th>
+            <td mat-cell *matCellDef="let e" class="mono" [title]="e.eventId">{{ e.eventId | shortId }}</td>
+          </ng-container>
+          <ng-container matColumnDef="nodeId">
+            <th mat-header-cell *matHeaderCellDef mat-sort-header>Node</th>
+            <td mat-cell *matCellDef="let e">{{ e.nodeId }}</td>
+          </ng-container>
+          <ng-container matColumnDef="timestamp">
+            <th mat-header-cell *matHeaderCellDef mat-sort-header>Timestamp</th>
+            <td mat-cell *matCellDef="let e">{{ e.timestamp | date: 'yyyy-MM-dd HH:mm:ss' }}</td>
+          </ng-container>
+          <ng-container matColumnDef="source">
+            <th mat-header-cell *matHeaderCellDef mat-sort-header>Source</th>
+            <td mat-cell *matCellDef="let e"><span [class]="'src-' + e.source">{{ e.source }}</span></td>
+          </ng-container>
+          <ng-container matColumnDef="eventType">
+            <th mat-header-cell *matHeaderCellDef mat-sort-header>Event type</th>
+            <td mat-cell *matCellDef="let e">{{ e.eventType }}</td>
+          </ng-container>
+          <ng-container matColumnDef="sourceIp">
+            <th mat-header-cell *matHeaderCellDef mat-sort-header>Source IP</th>
+            <td mat-cell *matCellDef="let e" class="mono">{{ e.sourceIp | na }}</td>
+          </ng-container>
+          <ng-container matColumnDef="destinationIp">
+            <th mat-header-cell *matHeaderCellDef mat-sort-header>Destination IP</th>
+            <td mat-cell *matCellDef="let e" class="mono">{{ e.destinationIp | na }}</td>
+          </ng-container>
+          <ng-container matColumnDef="protocol">
+            <th mat-header-cell *matHeaderCellDef mat-sort-header>Protocol</th>
+            <td mat-cell *matCellDef="let e">{{ e.protocol | na }}</td>
+          </ng-container>
+          <ng-container matColumnDef="severity">
+            <th mat-header-cell *matHeaderCellDef>Severity</th>
+            <td mat-cell *matCellDef="let e"><app-severity-badge [severity]="e.severity" /></td>
+          </ng-container>
+          <tr mat-header-row *matHeaderRowDef="columns; sticky: true"></tr>
+          <tr mat-row *matRowDef="let row; columns: columns"></tr>
+        </table>
+        <mat-paginator [pageSizeOptions]="[25, 50, 100]" [pageSize]="25" aria-label="Events pages" />
+      </div>
     }
-    @if (fetchedAt(); as at) { <p class="panel-note">Fetched at {{ at | date: 'HH:mm:ss' }}.</p> }
+    @if (canLoadOlder()) {
+      <button class="btn btn-quiet btn-sm more" type="button" (click)="loadOlder()" [disabled]="loading()">
+        <app-icon name="history" [size]="15" /> Load older events</button>
+    }
   </section>
 </div>

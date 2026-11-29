@@ -1,4 +1,8 @@
-.shell { height: 100vh; background: var(--fs-bg); }
-mat-sidenav { border-right: none; background: var(--fs-surface); }
-mat-sidenav-content { background: var(--fs-bg); }
-main { min-height: calc(100vh - 57px); }
+:host { display: flex; flex-direction: column; min-height: 100vh; }
+main { flex: 1; padding-top: var(--fs-nav-height); outline: none; }
+.config-error { position: relative; z-index: 3; max-width: var(--fs-max-width); margin: 16px auto 0; width: calc(100% - 2 * var(--fs-page-x)); }
+.skip-link {
+  position: fixed; left: 12px; top: -60px; z-index: 100; padding: 10px 16px; border: 0; border-radius: 8px;
+  background: #fff; color: #08090d; font-weight: 700; cursor: pointer; transition: top var(--fs-fast);
+  &:focus { top: 12px; }
+}

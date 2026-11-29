@@ -1,0 +1,65 @@
+.filters-label {
+  display: inline-flex; align-items: center; gap: 6px; margin-right: 4px;
+  font-size: 12px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--fs-text-muted);
+}
+.apply { margin-left: auto; }
+.fetched { font-size: 12px; }
+.loading-rows { margin-top: 14px; }
+.more { margin-top: 16px; }
+
+// --- Timeline ------------------------------------------------------------------------------
+.timeline, .timeline ol { list-style: none; margin: 0; padding: 0; }
+.timeline { margin-top: 14px; }
+.day + .day { margin-top: 26px; }
+.day-label {
+  position: sticky; top: calc(var(--fs-nav-height) + 6px); z-index: 2;
+  display: inline-flex; align-items: center; gap: 10px; margin: 0 0 12px; padding: 6px 14px;
+  border-radius: 999px; font-size: 13px; font-weight: 700; letter-spacing: 0;
+  background: rgba(20, 21, 27, 0.9); border: 1px solid var(--fs-border-strong); backdrop-filter: blur(10px);
+}
+
+.event {
+  --sev: var(--fs-text-dim);
+  position: relative;
+  display: grid; grid-template-columns: 76px 22px minmax(0, 1fr); align-items: start;
+  padding-bottom: 10px;
+  animation: fs-rise var(--fs-medium) var(--fs-ease) both;
+}
+.sev-low { --sev: var(--fs-sev-low); }
+.sev-medium { --sev: var(--fs-sev-medium); }
+.sev-high { --sev: var(--fs-sev-high); }
+.sev-critical { --sev: var(--fs-red); }
+.sev-info { --sev: var(--fs-sev-info); }
+
+// The vertical rail joining the markers.
+.event::before {
+  content: ''; position: absolute; left: 86px; top: 0; bottom: 0; width: 2px; background: var(--fs-border-strong);
+}
+.event:last-child::before { bottom: calc(100% - 22px); }
+.when { padding-top: 12px; font: 600 12px/1 var(--fs-mono); color: var(--fs-text-muted); font-variant-numeric: tabular-nums; }
+.marker {
+  position: relative; z-index: 1; justify-self: center; margin-top: 12px; width: 12px; height: 12px; border-radius: 50%;
+  background: var(--fs-bg); border: 3px solid var(--sev); box-shadow: 0 0 0 4px var(--fs-surface);
+}
+.sev-critical .marker, .sev-high .marker { box-shadow: 0 0 0 4px var(--fs-surface), 0 0 14px var(--sev); }
+
+.card {
+  display: grid; gap: 6px; padding: 12px 14px; margin-left: 6px; border-radius: var(--fs-radius);
+  background: var(--fs-card); border: 1px solid var(--fs-border); border-left: 3px solid var(--sev);
+  transition: transform var(--fs-medium) var(--fs-ease), background-color var(--fs-medium), box-shadow var(--fs-medium);
+}
+.card:hover { transform: translateX(4px); background: var(--fs-card-hover); box-shadow: var(--fs-shadow); }
+.line1 { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.source { font-size: 11px; font-weight: 750; letter-spacing: 0.1em; text-transform: uppercase; }
+.type { font-size: 14px; }
+.line1 app-severity-badge { margin-left: auto; }
+.flow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--fs-text-soft); }
+.flow app-icon { color: var(--fs-text-dim); }
+.proto { margin-left: 6px; color: var(--fs-text-muted); text-transform: uppercase; }
+.line3 { display: flex; align-items: center; gap: 10px; }
+
+@media (max-width: 640px) {
+  .event { grid-template-columns: 58px 18px minmax(0, 1fr); }
+  .event::before { left: 66px; }
+  .apply { margin-left: 0; width: 100%; }
+}

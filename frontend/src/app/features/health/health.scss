@@ -1,0 +1,40 @@
+.health-card {
+  --v: var(--fs-text-dim);
+  display: flex; flex-direction: column; gap: 16px; padding: 20px; min-width: 0;
+  border-radius: var(--fs-radius-lg); border: 1px solid var(--fs-border);
+  background: radial-gradient(110% 80% at 0% 0%, color-mix(in srgb, var(--v) 14%, transparent), transparent 60%), var(--fs-card);
+  transition: transform var(--fs-medium) var(--fs-ease), box-shadow var(--fs-medium), border-color var(--fs-medium);
+}
+.health-card:hover { transform: translateY(-3px); box-shadow: var(--fs-shadow-lift);
+                     border-color: color-mix(in srgb, var(--v) 40%, transparent); }
+.v-healthy { --v: var(--fs-ok); }
+.v-degraded { --v: var(--fs-warn); }
+.v-unreachable { --v: var(--fs-red); }
+
+header { display: flex; align-items: center; gap: 14px; }
+.verdict-icon { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 14px; flex: none;
+                color: var(--v); background: color-mix(in srgb, var(--v) 15%, transparent); }
+.v-healthy .verdict-icon { box-shadow: 0 0 24px color-mix(in srgb, var(--v) 25%, transparent); }
+h2 { margin: 0; font-size: 20px; font-weight: 800; }
+.verdict { font-size: 13px; font-weight: 650; color: var(--v); }
+
+.checks { list-style: none; margin: 0; padding: 0; display: grid; }
+.checks li { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--fs-border); }
+.checks li:last-child { border-bottom: none; }
+.checks app-icon { color: var(--fs-text-muted); }
+.check { color: var(--fs-text-soft); font-size: 13px; }
+.val { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--fs-text); }
+.val .mono { color: var(--fs-text-muted); }
+
+.problems { display: grid; gap: 6px; margin-top: auto; }
+.error, .problem { font-size: 12px; padding: 8px 10px; border-radius: 8px; overflow-wrap: anywhere; }
+.error { color: #ffb3b6; background: rgba(255, 90, 96, 0.08); border: 1px solid rgba(255, 90, 96, 0.22); }
+.problem { color: #f8d48a; background: rgba(245, 184, 65, 0.08); border: 1px solid rgba(245, 184, 65, 0.2); }
+.ok-note { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.ok-note app-icon { color: var(--fs-ok); }
+
+.matrix td, .matrix th { text-align: center; }
+.matrix td:first-child, .matrix th:first-child { text-align: left; }
+.matrix tbody th { color: var(--fs-text); font-size: 12px; background: transparent; border-bottom: 1px solid var(--fs-border); }
+.restarts { display: block; margin-top: 4px; font-size: 11px; color: var(--fs-warn); }
+.self { color: var(--fs-text-dim); }

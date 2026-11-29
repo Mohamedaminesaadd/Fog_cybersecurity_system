@@ -39,7 +39,6 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from fractions import Fraction
-from ipaddress import IPv4Network, IPv6Network
 from typing import TYPE_CHECKING, Annotated, Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -47,7 +46,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from fog_agent.models.alerts import Alert, AlertAssessment, effective_assessment
 from fog_agent.models.common import utc_now
 from fog_agent.models.votes import (
-    MAX_EVIDENCE_REFERENCES,
     MAX_ROUND_NUMBER,
     RoundResult,
     RoundStatus,
@@ -60,13 +58,13 @@ from fog_agent.models.votes import (
 from fog_agent.storage import (
     AlertRepository,
     Database,
-    EventRepository,
     PeerAlertRepository,
     RoundStoreResult,
     StoredRound,
     VoteRepository,
     VoteStoreResult,
 )
+from fog_agent.voting.evidence import LocalEvidenceEvaluator
 
 if TYPE_CHECKING:
     from fog_agent.config.settings import Settings
@@ -208,77 +206,6 @@ class VoteEvaluator(Protocol):
     async def evaluate(self, alert: Alert) -> tuple[VoteDecision, VoteEvidence]: ...
 
 
-class LocalEvidenceEvaluator:
-    """Default policy: compare the alert with what this node observed itself.
-
-    Looks at the alert's source address over its evidence span, widened by
-    ``window_seconds`` on both sides:
-
-    =====================================================  ========
-    This node                                              Vote
-    =====================================================  ========
-    alert has no source address                            ABSTAIN
-    has the source in its allowlist (known legitimate)     REJECT
-    raised an alert of its own on that source              CONFIRM
-    saw traffic from it, but nothing it detected           ABSTAIN
-    saw no traffic from it                                 ABSTAIN
-    =====================================================  ========
-
-    Seeing benign-looking traffic is not evidence against an alert raised
-    elsewhere (nodes watch different networks and the attacker may target
-    only one), so it leads to ABSTAIN, not REJECT.
-    """
-
-    def __init__(
-        self,
-        database: Database,
-        *,
-        allowlist: Iterable[IPv4Network | IPv6Network] = (),
-        window_seconds: float = 900.0,
-        max_references: int = 10,
-    ) -> None:
-        self._alerts = AlertRepository(database)
-        self._events = EventRepository(database)
-        self._allowlist = tuple(allowlist)
-        self._window = timedelta(seconds=window_seconds)
-        self._max_references = min(max_references, MAX_EVIDENCE_REFERENCES)
-
-    async def evaluate(self, alert: Alert) -> tuple[VoteDecision, VoteEvidence]:
-        source = alert.source_ip
-        if source is None:
-            return VoteDecision.ABSTAIN, VoteEvidence(
-                summary="The alert names no source address, so this node has nothing to compare it with."
-            )
-        for network in self._allowlist:
-            if source.version == network.version and source in network:
-                return VoteDecision.REJECT, VoteEvidence(
-                    summary=f"Source {source} is in this node's allowlist ({network}): "
-                    "its activity is considered legitimate here."
-                )
-        since, until = alert.first_seen - self._window, alert.last_seen + self._window
-        # Event time on both sides: when the activity happened, not when it was detected.
-        own = await self._alerts.query(source_ip=str(source), seen_since=since, seen_until=until,
-                                       limit=self._max_references)
-        observed = await self._events.count(source_ip=str(source), since=since, until=until)
-        if own:
-            count = f"{len(own)}{'+' if len(own) == self._max_references else ''}"
-            return VoteDecision.CONFIRM, VoteEvidence(
-                summary=f"This node raised {count} alert(s) of its own on {source} in the same period.",
-                related_alert_ids=tuple(a.alert_id for a in own),
-                observed_events=observed,
-            )
-        if observed:
-            sample = await self._events.query(source_ip=str(source), since=since, until=until,
-                                              limit=self._max_references)
-            return VoteDecision.ABSTAIN, VoteEvidence(
-                summary=f"This node saw {observed} event(s) from {source} in the same period but detected "
-                "nothing; that does not show the alert is wrong.",
-                related_event_ids=tuple(e.event_id for e in sample),
-                observed_events=observed,
-            )
-        return VoteDecision.ABSTAIN, VoteEvidence(summary=f"This node saw no traffic from {source} in the same period.")
-
-
 # --- Engine -------------------------------------------------------------------------
 
 
@@ -368,6 +295,7 @@ class VotingEngine:
             database,
             allowlist=settings.detection.allowlist,
             window_seconds=settings.voting.evidence_window_seconds,
+            detection=settings.detection,
         )
         return cls(settings.node_id, [peer.node_id for peer in settings.peer_nodes], database, settings.voting,
                    transport=transport, evaluator=evaluator, clock=clock)

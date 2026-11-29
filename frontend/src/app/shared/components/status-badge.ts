@@ -1,4 +1,4 @@
-import { Component, computed, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 
 export type Tone = 'ok' | 'warn' | 'bad' | 'neutral' | 'info';
 
@@ -19,16 +19,18 @@ export function toneOf(value: string | null | undefined): Tone {
   }
 }
 
-/** A coloured dot and a label, e.g. "● online". */
+/** A coloured dot and a label, e.g. "● online". With `pulse`, the dot beats (live states). */
 @Component({
   selector: 'app-status-badge',
-  template: `<span class="badge" [class]="'badge tone-' + tone()" [attr.title]="title() || null">
-    <span class="dot"></span>{{ label() ?? 'N/A' }}</span>`,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `<span class="badge" [class]="'badge tone-' + tone()" [class.pulse]="pulse() && tone() === 'ok'"
+    [attr.title]="title() || null"><span class="dot"></span>{{ label() ?? 'N/A' }}</span>`,
   styleUrl: './badges.scss',
 })
 export class StatusBadgeComponent {
   readonly label = input<string | null | undefined>();
   readonly status = input<string | null | undefined>();
   readonly title = input<string | null>(null);
+  readonly pulse = input(false);
   protected readonly tone = computed(() => toneOf(this.status() ?? this.label()));
 }

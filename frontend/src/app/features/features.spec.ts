@@ -7,11 +7,11 @@ import { provideRouter } from '@angular/router';
 import { parseEventList } from '../core/models/event.model';
 import { MonitoringService, NodeState } from '../core/services/monitoring.service';
 import {
-  MonitoringStub, NODES, alertJson, eventJson, failed, offlineState, ok, onlineState, roundJson,
+  MonitoringStub, NODES, alertJson, eventJson, failed, hex, offlineState, ok, onlineState, roundJson,
 } from '../../testing/fixtures';
 import { AlertsPage } from './alerts/alerts';
-import { EventsPage } from './events/events';
-import { HealthPage } from './health/health';
+import { EventsPage, groupByDay } from './events/events';
+import { HealthPage, componentMatrix, healthVerdict } from './health/health';
 import { NodeDetailPage } from './nodes/node-detail';
 import { NodesPage } from './nodes/nodes';
 import { OverviewPage } from './overview/overview';
@@ -58,7 +58,14 @@ describe('Overview page', () => {
     expect(page).toContain('Online 3');
     expect(page).toContain('Total events 300');
     expect(page).toContain('Critical alerts 3');
-    expect(page).toContain('FOG-02 IDS signature 203.0.113.10 critical Collaboratively confirmed'); // recent alerts
+    expect(page).toContain('All fog nodes operational');
+    expect(page).toContain('3/3 fog nodes connected');
+    expect(page).toContain('Network health: 100% (6/6 peer links up)');
+    const tile = textOf((fixture.nativeElement as HTMLElement).querySelector('app-alert-tile')!); // recent alerts
+    expect(tile).toContain('critical');
+    expect(tile).toContain('IDS signature');
+    expect(tile).toContain('FOG-02 203.0.113.10');
+    expect(tile).toContain('Collaboratively confirmed');
     expect(page).not.toContain('Totals include');
   });
 
@@ -69,6 +76,8 @@ describe('Overview page', () => {
     expect(page).toContain('Offline 2');
     expect(page).toContain('Total events 100');
     expect(page).toContain('No figures from FOG-01, FOG-03');
+    expect(page).toContain('Cluster degraded FOG-01, FOG-03 not answering');
+    expect(page).toContain('1/3 fog nodes connected');
   });
 
   it('shows N/A rather than zero when every node is offline', async () => {
@@ -78,12 +87,30 @@ describe('Overview page', () => {
     expect(page).toContain('Total events N/A');
     expect(page).toContain('Security alerts N/A');
     expect(page).toContain('No security alert');
+    expect(page).toContain('No fog node reachable');
+    expect(page).toContain('Network health: N/A');
   });
 
   it('shows a loading state before any node has answered', async () => {
     const fixture = await render(OverviewPage, NODES.map((node) => ({ ...offlineState(node), health: null })));
 
     expect(text(fixture)).toContain('Contacting the fog nodes');
+  });
+
+  it('reads the newest events of the online nodes after a polling round', async () => {
+    const fixture = await render(OverviewPage, [onlineState(NODES[0]), offlineState(NODES[1]), onlineState(NODES[2])]);
+    stub.eventAnswers = [{ node: NODES[0], result: ok(parseEventList({ node_id: 'FOG-01', events: [eventJson('FOG-01', 3)] })) }];
+    stub.lastUpdate.set(new Date());
+    await new Promise((resolve) => setTimeout(resolve, 900)); // one query per polling round (debounced)
+    await fixture.whenStable();
+
+    const call = stub.eventCalls.at(-1) as { nodes: string[]; filter: Record<string, unknown> };
+    expect(call.nodes).toEqual(['FOG-01', 'FOG-03']);
+    expect(call.filter).toMatchObject({ limit: 12, since: null });
+    const tile = textOf((fixture.nativeElement as HTMLElement).querySelector('app-event-tile')!);
+    expect(tile).toContain('suricata.alert');
+    expect(tile).toContain('203.0.113.10:40000 → 10.8.0.1:22');
+    expect(tile).toContain('FOG-01');
   });
 });
 
@@ -135,9 +162,23 @@ describe('Security events page', () => {
     expect(call.nodes).toEqual(['FOG-01', 'FOG-02', 'FOG-03']);
     expect(call.filter).toMatchObject({ source: 'suricata', protocol: 'tcp', sourceIp: '203.0.113.10', limit: 200 });
     expect((call.filter['since'] as Date).getTime()).toBeGreaterThan(Date.now() - 24 * 3600_000 - 1000);
-    const rows = (fixture.nativeElement as HTMLElement).querySelectorAll('tr.mat-mdc-row');
-    expect(rows).toHaveLength(2);
+    const element = fixture.nativeElement as HTMLElement;
+    expect(element.querySelectorAll('li.event')).toHaveLength(2); // timeline (default view)
     expect(text(fixture)).toContain('FOG-03: timeout after 5000 ms');
+
+    (page as any).view.set('table');
+    await fixture.whenStable();
+    expect(element.querySelectorAll('tr.mat-mdc-row')).toHaveLength(2);
+  });
+
+  it('groups the timeline by day, newest first', () => {
+    const events = parseEventList({ node_id: 'FOG-01', events: [
+      eventJson('FOG-01', 1, { timestamp: '2026-11-28T14:00:00' }),
+      eventJson('FOG-01', 2, { timestamp: '2026-11-28T09:00:00' }),
+      eventJson('FOG-01', 3, { timestamp: '2026-11-27T23:00:00' }),
+    ] }).events;
+
+    expect(groupByDay(events).map((d) => d.events.length)).toEqual([2, 1]);
   });
 
   it('does not query anything with an invalid IP address', async () => {
@@ -214,6 +255,25 @@ describe('Security alerts page', () => {
     expect(panel).toContain('1 confirm · 0 reject · 1 abstain');
   });
 
+  it('filters by severity from the severity lanes', async () => {
+    const fixture = await render(AlertsPage, states());
+    const lanes = [...(fixture.nativeElement as HTMLElement).querySelectorAll('button.lane')] as HTMLButtonElement[];
+    expect(lanes.map((l) => textOf(l))).toEqual(['critical 1', 'high 0', 'medium 0', 'low 1', 'info 0']);
+
+    lanes[0].click();
+    await fixture.whenStable();
+    expect((fixture.nativeElement as HTMLElement).querySelectorAll('tr.mat-mdc-row')).toHaveLength(1);
+    expect(lanes[0].getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('opens the alert named in the URL (links from the Overview)', async () => {
+    const fixture = await render(AlertsPage, states(), { alert: hex('1') });
+    const panel = (fixture.nativeElement as HTMLElement).querySelector('aside');
+
+    expect(panel).not.toBeNull();
+    expect(textOf(panel!)).toContain('Synthetic alert 1');
+  });
+
   it('shows an empty state when no node has alerts', async () => {
     const fixture = await render(AlertsPage, NODES.map((n) => onlineState(n, { alerts: [], rounds: [] })));
 
@@ -227,7 +287,7 @@ describe('Collaborative voting page', () => {
                                                     voters: ['FOG-02'], confirm_count: 1, abstain_count: 0 });
     const fixture = await render(VotingPage, [onlineState(NODES[0], { rounds: [open] }), onlineState(NODES[1]),
                                               onlineState(NODES[2])]);
-    const rows = [...(fixture.nativeElement as HTMLElement).querySelectorAll('tbody tr')].map((r) => textOf(r));
+    const rows = [...(fixture.nativeElement as HTMLElement).querySelectorAll('app-round-tile')].map((r) => textOf(r));
 
     const provisional = rows.find((r) => r.includes('provisional'))!;
     const final = rows.find((r) => r.includes('final'))!;
@@ -242,11 +302,11 @@ describe('Collaborative voting page', () => {
   it('can show every node\'s result for a round', async () => {
     const fixture = await render(VotingPage, NODES.map((n) => onlineState(n)));
     const page = fixture.componentInstance as any;
-    expect((fixture.nativeElement as HTMLElement).querySelectorAll('tbody tr')).toHaveLength(1); // origin view
+    expect((fixture.nativeElement as HTMLElement).querySelectorAll('app-round-tile')).toHaveLength(1); // origin view
     page.view.set('all');
     await fixture.whenStable();
 
-    expect((fixture.nativeElement as HTMLElement).querySelectorAll('tbody tr')).toHaveLength(3);
+    expect((fixture.nativeElement as HTMLElement).querySelectorAll('app-round-tile')).toHaveLength(3);
   });
 
   it('charts the votes reported by the origin node', () => {
@@ -266,8 +326,10 @@ describe('Collaborative voting page', () => {
 describe('System health page', () => {
   it('reports what each node exposes and N/A otherwise', async () => {
     const fixture = await render(HealthPage, [offlineState(NODES[0]), onlineState(NODES[1]), onlineState(NODES[2])]);
-    const rows = [...(fixture.nativeElement as HTMLElement).querySelectorAll('tbody tr')].map((r) => textOf(r));
+    const rows = [...(fixture.nativeElement as HTMLElement).querySelectorAll('article.health-card')].map((r) => textOf(r));
 
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toContain('Unreachable');
     expect(rows[0]).toContain('unavailable');
     expect(rows[0]).toContain('N/A');
     expect(rows[0]).toContain('unreachable');
@@ -276,5 +338,25 @@ describe('System health page', () => {
     expect(rows[1]).toContain('running');
     expect(rows[1]).toContain('disabled');
     expect(rows[1]).toContain('2/2');
+    expect(rows[1]).toContain('Healthy');
+  });
+
+  it('lists each node\'s components, N/A where a node does not report them', () => {
+    const matrix = componentMatrix([offlineState(NODES[0]), onlineState(NODES[1])]);
+
+    expect(matrix.names).toEqual(['collector:suricata', 'collector:zeek', 'voting']);
+    expect(matrix.cells['collector:zeek']['FOG-02']?.state).toBe('disabled');
+    expect(matrix.cells['collector:zeek']['FOG-01']).toBeNull();
+  });
+
+  it('does not call a disabled collector a fault', () => {
+    const base = { nodeId: 'FOG-02', api: 'available' as const, responseMs: 12, nodeStatus: 'ok', database: 'ok',
+                   suricata: 'running', zeek: 'disabled', peersOnline: 2, peersTotal: 2, lastSuccess: null,
+                   problems: [], error: null };
+
+    expect(healthVerdict(base)).toBe('healthy');
+    expect(healthVerdict({ ...base, problems: ['zeek log missing'] })).toBe('degraded');
+    expect(healthVerdict({ ...base, api: 'unavailable' })).toBe('unreachable');
+    expect(healthVerdict({ ...base, api: 'not checked yet' })).toBe('checking');
   });
 });

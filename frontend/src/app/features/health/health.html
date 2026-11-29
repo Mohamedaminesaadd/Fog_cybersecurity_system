@@ -1,61 +1,113 @@
 <div class="page">
-  <section class="panel">
-    <h2 class="panel-title">Node health</h2>
-    <p class="panel-note">From each node's GET /health and GET /status; response times measured by this dashboard.
-      N/A: the node did not provide it.</p>
-    <div class="table-wrap">
-      <table class="data mat-mdc-table">
-        <thead>
-          <tr><th>Node</th><th>API</th><th>Response time</th><th>Node status</th><th>Suricata collector</th>
-              <th>Zeek collector</th><th>SQLite database</th><th>Peers online</th><th>Last answer</th><th>Problems</th></tr>
-        </thead>
-        <tbody>
-          @for (row of rows(); track row.nodeId) {
-            <tr>
-              <td>{{ row.nodeId }}</td>
-              <td><app-status-badge [label]="row.api" /></td>
-              <td>{{ row.responseMs | na: ' ms' }}</td>
-              <td><app-status-badge [label]="row.nodeStatus" /></td>
-              <td><app-status-badge [label]="row.suricata" /></td>
-              <td><app-status-badge [label]="row.zeek" /></td>
-              <td><app-status-badge [label]="row.database" /></td>
-              <td>{{ row.peersTotal === null ? 'N/A' : row.peersOnline + '/' + row.peersTotal }}</td>
-              <td>{{ row.lastSuccess | ago: clock.now() }}</td>
-              <td>
-                @if (row.error) { <div class="error">{{ row.error }}</div> }
-                @for (p of row.problems; track p) { <div class="problems">{{ p }}</div> }
-                @if (!row.error && !row.problems.length) { <span class="muted">none</span> }
-              </td>
-            </tr>
-          }
-        </tbody>
-      </table>
-    </div>
+  <app-page-header eyebrow="System health" icon="health" title="System health"
+    subtitle="From each node's GET /health and GET /status; response times measured by this dashboard. N/A: the node did not provide it." />
+
+  <section class="grid grid-3" aria-label="Node health">
+    @for (row of rows(); track row.nodeId; let i = $index) {
+      <article class="health-card reveal" [class]="'health-card reveal v-' + row.verdict" [style.--i]="i">
+        <header>
+          <span class="verdict-icon"><app-icon [name]="verdicts[row.verdict].icon" [size]="22" /></span>
+          <div>
+            <h2>{{ row.nodeId }}</h2>
+            <div class="verdict">{{ verdicts[row.verdict].label }}</div>
+          </div>
+        </header>
+        <ul class="checks">
+          <li><app-icon name="globe" [size]="16" /><span class="check">API</span>
+            <span class="val"><span class="mono">{{ row.responseMs | na: ' ms' }}</span><app-status-badge [label]="row.api" /></span></li>
+          <li><app-icon name="health" [size]="16" /><span class="check">Node status</span>
+            <span class="val"><app-status-badge [label]="row.nodeStatus" /></span></li>
+          <li><app-icon name="radar" [size]="16" /><span class="check">Suricata collector</span>
+            <span class="val"><app-status-badge [label]="row.suricata" /></span></li>
+          <li><app-icon name="radio" [size]="16" /><span class="check">Zeek collector</span>
+            <span class="val"><app-status-badge [label]="row.zeek" /></span></li>
+          <li><app-icon name="database" [size]="16" /><span class="check">SQLite database</span>
+            <span class="val"><app-status-badge [label]="row.database" /></span></li>
+          <li><app-icon name="network" [size]="16" /><span class="check">Peers online</span>
+            <span class="val">{{ row.peersTotal === null ? 'N/A' : row.peersOnline + '/' + row.peersTotal }}</span></li>
+          <li><app-icon name="clock" [size]="16" /><span class="check">Last answer</span>
+            <span class="val">{{ row.lastSuccess | ago: clock.now() }}</span></li>
+        </ul>
+        <div class="problems">
+          @if (row.error) { <div class="error">{{ row.error }}</div> }
+          @for (p of row.problems; track p) { <div class="problem">{{ p }}</div> }
+          @if (!row.error && !row.problems.length) { <span class="muted ok-note"><app-icon name="check-circle" [size]="14" /> No problem reported</span> }
+        </div>
+      </article>
+    }
   </section>
 
-  <section class="grid grid-2">
+  <section class="panel reveal" style="--i: 3">
+    <h2 class="panel-title"><app-icon name="layers" [size]="18" /> Components</h2>
+    <p class="panel-note">Supervised tasks of each node's agent (GET /status), including the Suricata and Zeek collectors.</p>
+    @if (components().names.length) {
+      <div class="table-wrap">
+        <table class="data matrix">
+          <thead><tr><th>Component</th>@for (id of components().ids; track id) { <th>{{ id }}</th> }</tr></thead>
+          <tbody>
+            @for (name of components().names; track name) {
+              <tr><td class="mono">{{ name }}</td>
+                @for (id of components().ids; track id) {
+                  <td>
+                    @if (components().cells[name][id]; as c) {
+                      <app-status-badge [label]="c.state" [title]="c.lastError" />
+                      @if (c.restarts) { <span class="restarts">{{ c.restarts }} restart{{ c.restarts > 1 ? 's' : '' }}</span> }
+                    } @else { <span class="muted">N/A</span> }
+                  </td>
+                }
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    } @else {
+      <app-state-panel title="N/A" message="No node answered GET /status." />
+    }
+  </section>
+
+  <section class="grid grid-2 reveal" style="--i: 4">
     <div class="panel">
-      <h2 class="panel-title">API response times</h2>
+      <h2 class="panel-title"><app-icon name="timer" [size]="18" /> API response times</h2>
       <p class="panel-note">GET /health, last 30 polls per node, measured by this browser.</p>
       @if (hasLatency()) {
         <app-chart [config]="latencyChart()" [height]="260" label="API response time per node" />
-      } @else { <p class="muted">No measurement yet.</p> }
+      } @else { <app-state-panel title="No measurement yet" /> }
     </div>
     <div class="panel">
-      <h2 class="panel-title">Peer connectivity</h2>
+      <h2 class="panel-title"><app-icon name="network" [size]="18" /> Peer connectivity</h2>
       <p class="panel-note">Row: the reporting node; column: the peer as that node sees it (GET /nodes).</p>
-      <table class="data mat-mdc-table matrix">
-        <thead><tr><th>from \ to</th>@for (id of matrix().ids; track id) { <th>{{ id }}</th> }</tr></thead>
+      <div class="table-wrap">
+        <table class="data matrix">
+          <thead><tr><th>from \ to</th>@for (id of matrix().ids; track id) { <th>{{ id }}</th> }</tr></thead>
+          <tbody>
+            @for (from of matrix().ids; track from) {
+              <tr><th>{{ from }}</th>
+                @for (to of matrix().ids; track to) {
+                  <td>
+                    @if (matrix().cells[from][to] === 'self') { <span class="self">—</span> }
+                    @else { <app-status-badge [label]="matrix().cells[from][to]" /> }
+                  </td>
+                }
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel reveal" style="--i: 5">
+    <h2 class="panel-title"><app-icon name="info" [size]="18" /> System information</h2>
+    <p class="panel-note">As each node reports it. CPU and memory are not part of the node API.</p>
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>Node</th><th>Version</th><th>Started</th><th>Uptime</th><th>Publish queue</th><th>Outbox</th>
+                   <th>Events stored</th><th>Alerts stored</th></tr></thead>
         <tbody>
-          @for (from of matrix().ids; track from) {
-            <tr><th>{{ from }}</th>
-              @for (to of matrix().ids; track to) {
-                <td>
-                  @if (matrix().cells[from][to] === 'self') { <span class="muted">—</span> }
-                  @else { <app-status-badge [label]="matrix().cells[from][to]" /> }
-                </td>
-              }
-            </tr>
+          @for (s of system(); track s.nodeId) {
+            <tr><td><b>{{ s.nodeId }}</b></td><td class="mono">{{ s.version | na }}</td>
+                <td>{{ (s.startedAt | date: 'medium') ?? 'N/A' }}</td><td>{{ s.uptimeSeconds | duration }}</td>
+                <td>{{ s.publishQueue | na }}</td><td>{{ s.outbox | na }}</td><td>{{ s.events | na }}</td><td>{{ s.alerts | na }}</td></tr>
           }
         </tbody>
       </table>
