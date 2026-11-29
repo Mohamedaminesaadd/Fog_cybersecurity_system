@@ -10,7 +10,7 @@ working on its own when its peers are unreachable.
 > The detection rules are simple heuristics for an initial prototype, not a
 > complete IDS. The voting protocol is not Byzantine fault tolerant and
 > nodes can reach different results; its limitations are listed in
-> [docs/voting.md](docs/voting.md#limitations).
+> [docs/voting_protocol.md](docs/voting_protocol.md#limitations).
 
 ## Status
 
@@ -24,7 +24,14 @@ working on its own when its peers are unreachable.
 | 6 | Peer-to-peer API and client (retries, outbox, peer status), node runner | done |
 | 7 | Collaborative voting (rounds, quorum and majority, timeouts, no coordinator) | done |
 | 8 | Node orchestration: full pipeline, supervised tasks, graceful shutdown, status API | done |
-| 9 | systemd template, scheduled retention, deployment guide | planned |
+| 9 | Deployment: install script, preflight check, systemd template, guides | done |
+| 10 | System audit and fixes ([report](docs/audit_report.md)); Streamlit monitoring dashboard | done |
+| 12 | Angular monitoring dashboard (`frontend/`), replacing Streamlit once validated on the nodes | done |
+
+FogShield has been tested on synthetic data, in simulated clusters and between
+real local processes, not yet on the nodes' real sensor logs or as a running
+service on the three machines: see the
+[audit report](docs/audit_report.md#deployment-readiness) before deploying.
 
 ## Nodes
 
@@ -50,15 +57,36 @@ fog_agent/
   detection/             heuristic rules and local detector (docs/detection.md)
   storage/               per-node SQLite database and repositories (docs/storage.md)
   communication/         node API, peer client, caller identity (docs/communication.md)
-  voting/                voting rounds, quorum/majority, local evaluation (docs/voting.md)
+  voting/                voting rounds, quorum/majority, local evaluation (docs/voting_protocol.md)
   node.py                FogNode: one node's pipeline, tasks and shutdown (docs/node.md)
   main.py                command-line entry point and signal handling
-configs/                 per-node example env files
+  preflight.py           read-only deployment checks (fogshield-preflight)
+  dashboard/             Streamlit monitoring client, deprecated (docs/dashboard.md)
+frontend/                Angular monitoring dashboard, read-only browser client (docs/frontend.md)
+configs/                 per-node configurations (FOG-01, FOG-02, FOG-03)
+deployment/              install.sh, fogshield.service (systemd template, never installed automatically)
 scripts/                 collector_preview.py (read-only look at collected records)
 tests/                   unit tests; tests/fixtures/ holds synthetic logs only
-docs/                    design notes (normalisation, detection, storage, communication, voting, node)
-deployment/
+docs/                    architecture, deployment and design notes
+requirements*.txt        pinned dependencies (ranges in pyproject.toml); -dashboard for the dashboard only
+.streamlit/config.toml   dashboard listens on 127.0.0.1 only
 ```
+
+## Documentation
+
+| Document | Content |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | the system as a whole: nodes, components, data flow, security model |
+| [docs/audit_report.md](docs/audit_report.md) | audit: what is verified, bugs fixed, security limitations, measurements, deployment blockers |
+| [docs/frontend.md](docs/frontend.md) | the Angular monitoring dashboard: architecture, node requirements (CORS), build, deployment, tests |
+| [docs/dashboard.md](docs/dashboard.md) | the Streamlit dashboard (deprecated) |
+| [docs/deployment.md](docs/deployment.md) | installing and running FogShield on the three nodes, log permissions |
+| [docs/voting_protocol.md](docs/voting_protocol.md) | the collaborative voting protocol and its limitations |
+| [docs/node.md](docs/node.md) | one node's pipeline, failures, shutdown, health and status |
+| [docs/communication.md](docs/communication.md) | the node API, peer identity, delivery to peers |
+| [docs/detection.md](docs/detection.md) | detection rules, thresholds, false-positive controls |
+| [docs/normalization.md](docs/normalization.md) | Suricata and Zeek field mappings |
+| [docs/storage.md](docs/storage.md) | the per-node database |
 
 ## Development setup
 
@@ -66,9 +94,23 @@ Requires Python 3.12+.
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
+.venv/bin/pip install -r requirements-dev.txt -e .     # pinned versions; or: pip install -e ".[dev]"
 .venv/bin/python -m pytest
 ```
+
+## Deployment
+
+On each node, after the prerequisites in [docs/deployment.md](docs/deployment.md):
+
+```bash
+sudo deployment/install.sh --node FOG-02          # /opt/fogshield and /etc/fogshield only
+sudo -u fogshield /opt/fogshield/venv/bin/fogshield-preflight --env-file /etc/fogshield/fogshield.env --check-peers
+```
+
+The script never creates users, changes log permissions, touches WireGuard,
+Suricata, Zeek or the firewall, or installs the systemd unit: those steps
+are documented for the administrator, including the read-only ACLs the
+`fogshield` user needs on the Suricata and Zeek logs.
 
 ## Configuration
 
@@ -98,7 +140,7 @@ precedence. See [.env.example](.env.example).
 | `SHUTDOWN_TIMEOUT_SECONDS` | no | `10` | bound on a graceful shutdown |
 | `DETECTION__<RULE>__<FIELD>` | no | see [docs/detection.md](docs/detection.md) | e.g. `DETECTION__REPEATED_CONNECTIONS__THRESHOLD=30` |
 | `COMMUNICATION__<FIELD>` | no | see [docs/communication.md](docs/communication.md) | retries, backoff, outbox, request limits |
-| `VOTING__<FIELD>` | no | see [docs/voting.md](docs/voting.md#configuration) | round timeout, quorum, majority; same values on every node |
+| `VOTING__<FIELD>` | no | see [docs/voting_protocol.md](docs/voting_protocol.md#configuration) | round timeout, quorum, majority; same values on every node |
 
 Startup fails with a clear error if the configuration is unsafe:
 
@@ -179,7 +221,25 @@ threat*. Duplicate votes count once, a node's second, different vote in a
 round is refused and excludes it, and an unreachable peer leads to
 insufficient participation followed by a new round, not to a guessed
 result. Rounds, votes and results are stored. See
-[docs/voting.md](docs/voting.md), including its limitations.
+[docs/voting_protocol.md](docs/voting_protocol.md), including its limitations.
+
+## Monitoring dashboard
+
+An Angular dashboard (`frontend/`) shows each node's status, events, alerts,
+voting and health. The browser reads each node's API directly (`GET` only),
+keeps working when some nodes are offline, and never takes part in
+detection or voting. On a fog node (its WireGuard address is the browser's
+identity), after adding `API_CORS_ORIGINS=http://127.0.0.1:4200` to every
+node's configuration:
+
+```bash
+cd frontend && npm ci && npm start                # http://127.0.0.1:4200, localhost only
+```
+
+See [docs/frontend.md](docs/frontend.md) for the node requirements, the
+production build and secure deployment. The earlier Streamlit dashboard
+(`streamlit run fog_agent/dashboard/app.py`, [docs/dashboard.md](docs/dashboard.md))
+is deprecated and will be removed once the Angular one is validated on the nodes.
 
 ## Running a node
 

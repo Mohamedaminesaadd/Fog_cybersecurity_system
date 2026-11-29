@@ -88,7 +88,8 @@ def alert_on(origin: str, n: int = 1, *, source: str | None = ATTACKER, at: date
 
 
 def http(app, *, as_ip: str) -> httpx.AsyncClient:
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=(as_ip, 40000)), base_url="http://node")
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=(as_ip, 40000)),
+                             base_url=f"http://{app.state.context.settings.bind_host}:8800")
 
 
 def payload(model) -> dict:
@@ -512,18 +513,25 @@ async def test_repeated_and_concurrent_announcements(make_mesh):
     assert (stored.round.initiator_node_id, stored.round.closes_at) == ("FOG-02", NOW + timedelta(minutes=4))
 
 
-async def test_a_decided_alert_is_not_put_to_a_new_vote(make_mesh):
+async def test_a_decided_node_opens_no_new_round_but_joins_a_peers_round(make_mesh):
     mesh = await make_mesh()
     alert = await mesh["FOG-02"].raise_alert()
-    await mesh["FOG-02"].engine.open_round(alert.alert_id)
+    first = await mesh["FOG-02"].engine.open_round(alert.alert_id)
     await mesh.settle()
 
     with pytest.raises(RoundConflictError, match="final result"):
-        await mesh["FOG-02"].engine.open_round(alert.alert_id)
+        await mesh["FOG-01"].engine.open_round(alert.alert_id)  # FOG-01 considers it decided
+    # FOG-03 saw the first round differently (insufficient on its side) and opens round 2:
+    # FOG-01 must take part, otherwise FOG-03 could never conclude.
     async with mesh["FOG-01"].call(as_node="FOG-03") as client:
         response = await client.post("/rounds", json=_announcement(alert_id=alert.alert_id, round=2))
+    await mesh["FOG-01"].engine.tick()
+    second = make_round(alert_id=alert.alert_id, round=2).round_id
 
-    assert response.status_code == 409 and "final result" in response.json()["detail"]
+    assert response.status_code == 201
+    assert await mesh["FOG-01"].engine.repository.vote_of(second, "FOG-01") is not None  # it voted
+    standing = await mesh["FOG-01"].engine.alert_result(alert.alert_id)
+    assert (standing.round_id, standing.status) == (first.round_id, FINAL)  # its own standing is unchanged
 
 
 # --- Policy (pure functions) --------------------------------------------------------
@@ -807,6 +815,22 @@ async def test_origin_reopens_up_to_the_round_limit(fog2_db, clock):
     assert [r.round for r in first.reopened] == [2]
     assert second.reopened == [] and [r.status for r in second.closed] == [INSUFFICIENT]
     assert (await engine.alert_result(alert.alert_id)).round == 2
+
+
+async def test_a_round_closed_by_a_late_arriving_vote_is_still_reopened(fog2_db, clock):
+    engine = engine_for(fog2_db, clock)
+    alert = alert_on("FOG-02")
+    await AlertRepository(fog2_db).add(alert)
+    await engine.open_round(alert.alert_id)
+    clock.advance(301)  # deadline passed, but no maintenance pass has run yet
+
+    # FOG-03's vote was cast in time and arrives now: recording it closes the round.
+    vote = make_vote(alert_id=alert.alert_id, voter_node_id="FOG-03", timestamp=NOW + timedelta(seconds=30))
+    assert await engine.receive_vote(vote, sender="FOG-03") is VoteStoreResult.INSERTED
+    activity = await engine.tick()
+
+    assert activity.closed == []  # already closed by the vote
+    assert [r.round for r in activity.reopened] == [2]
 
 
 async def test_only_the_origin_reopens(fog2_db, clock):

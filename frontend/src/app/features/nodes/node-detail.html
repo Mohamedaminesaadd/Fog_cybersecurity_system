@@ -1,0 +1,86 @@
+<div class="page">
+  <a routerLink="/nodes">← All nodes</a>
+  @if (state(); as s) {
+    <section class="grid grid-2">
+      <div class="panel">
+        <h2 class="panel-title">{{ s.node.id }} <app-status-badge
+          [label]="s.health === null ? 'checking…' : online() ? 'online' : 'offline'" /></h2>
+        @if (!online() && s.lastSuccess) {
+          <p class="stale">Not answering. The figures below are from its last answer, {{ s.lastSuccess | ago: clock.now() }}.</p>
+        }
+        <dl>
+          <dt>API</dt><dd class="mono">{{ s.node.baseUrl }}</dd>
+          <dt>Name</dt><dd>{{ health()?.nodeName | na }}</dd>
+          <dt>Version</dt><dd>{{ health()?.version | na }}</dd>
+          <dt>Node status</dt><dd><app-status-badge [label]="health()?.status" /></dd>
+          <dt>Database</dt><dd><app-status-badge [label]="health()?.database" /></dd>
+          <dt>Uptime</dt><dd>{{ health()?.uptimeSeconds | duration }}</dd>
+          <dt>Started</dt><dd>{{ (health()?.startedAt | date: 'medium') ?? 'N/A' }}</dd>
+          <dt>Last answer</dt><dd>{{ s.lastSuccess | ago: clock.now() }}</dd>
+          <dt>Response time</dt><dd>{{ s.health?.latencyMs | na: ' ms' }}</dd>
+          <dt>Publish queue</dt><dd>{{ status()?.publishQueue | na }}</dd>
+        </dl>
+        @if (s.health?.error; as error) { <p class="stale" role="alert">{{ error }}</p> }
+        @for (problem of health()?.problems ?? []; track problem) { <p class="stale">{{ problem }}</p> }
+      </div>
+      <div class="panel">
+        <h2 class="panel-title">Peers, as {{ s.node.id }} sees them</h2>
+        @if (peers().length) {
+          <table class="data mat-mdc-table">
+            <thead><tr><th>Node</th><th>Address</th><th>Status</th><th>Last seen</th><th>Last error</th></tr></thead>
+            <tbody>
+              @for (peer of peers(); track peer.nodeId) {
+                <tr>
+                  <td>{{ peer.nodeId }}{{ peer.isSelf ? ' (itself)' : '' }}</td>
+                  <td class="mono">{{ peer.address }}:{{ peer.port }}</td>
+                  <td><app-status-badge [label]="peer.status" /></td>
+                  <td>{{ peer.lastSeen | ago: clock.now() }}</td>
+                  <td class="muted">{{ peer.lastError | na }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        } @else {
+          <app-state-panel title="N/A" [message]="'No peer information (GET /nodes) from this node' + (s.peers?.error ? ': ' + s.peers?.error : '.')" />
+        }
+        @if (health(); as h) {
+          <p class="panel-note">Outbox (messages waiting for a peer):
+            @for (entry of h.outbox | keyvalue; track entry.key) { {{ entry.key }}: {{ entry.value }} } @empty { empty }</p>
+        }
+      </div>
+    </section>
+
+    <section class="grid grid-2">
+      <div class="panel">
+        <h2 class="panel-title">Components</h2>
+        @if (status(); as st) {
+          <table class="data mat-mdc-table">
+            <thead><tr><th>Component</th><th>State</th><th>Restarts</th><th>Last error</th></tr></thead>
+            <tbody>
+              @for (c of st.components; track c.name) {
+                <tr><td>{{ c.name }}</td><td><app-status-badge [label]="c.state" /></td><td>{{ c.restarts }}</td>
+                    <td class="muted">{{ c.lastError | na }}</td></tr>
+              }
+            </tbody>
+          </table>
+        } @else { <app-state-panel title="N/A" message="This node did not answer GET /status." /> }
+      </div>
+      <div class="panel">
+        <h2 class="panel-title">Counters</h2>
+        @if (status(); as st) {
+          <dl>
+            @for (entry of st.storage | keyvalue; track entry.key) { <dt>stored {{ entry.key }}</dt><dd>{{ entry.value | na }}</dd> }
+            @for (entry of st.pipeline | keyvalue; track entry.key) { <dt>{{ entry.key }} (since start)</dt><dd>{{ entry.value | na }}</dd> }
+            @for (collector of st.collectors | keyvalue; track collector.key) {
+              @for (entry of collector.value | keyvalue; track entry.key) {
+                <dt>{{ collector.key }} {{ entry.key }}</dt><dd>{{ entry.value | na }}</dd>
+              }
+            }
+          </dl>
+        } @else { <app-state-panel title="N/A" message="This node did not answer GET /status." /> }
+      </div>
+    </section>
+  } @else {
+    <app-state-panel kind="error" title="Unknown node" [message]="'No configured node is called ' + id() + '.'" />
+  }
+</div>

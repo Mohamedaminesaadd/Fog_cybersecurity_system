@@ -1,4 +1,4 @@
-"""Collaborative voting on alerts between peer fog nodes (no coordinator). See docs/voting.md."""
+"""Collaborative voting on alerts between peer fog nodes (no coordinator). See docs/voting_protocol.md."""
 
 from fog_agent.voting.voting_engine import (
     InvalidRoundError,

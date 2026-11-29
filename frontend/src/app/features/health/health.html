@@ -1,0 +1,64 @@
+<div class="page">
+  <section class="panel">
+    <h2 class="panel-title">Node health</h2>
+    <p class="panel-note">From each node's GET /health and GET /status; response times measured by this dashboard.
+      N/A: the node did not provide it.</p>
+    <div class="table-wrap">
+      <table class="data mat-mdc-table">
+        <thead>
+          <tr><th>Node</th><th>API</th><th>Response time</th><th>Node status</th><th>Suricata collector</th>
+              <th>Zeek collector</th><th>SQLite database</th><th>Peers online</th><th>Last answer</th><th>Problems</th></tr>
+        </thead>
+        <tbody>
+          @for (row of rows(); track row.nodeId) {
+            <tr>
+              <td>{{ row.nodeId }}</td>
+              <td><app-status-badge [label]="row.api" /></td>
+              <td>{{ row.responseMs | na: ' ms' }}</td>
+              <td><app-status-badge [label]="row.nodeStatus" /></td>
+              <td><app-status-badge [label]="row.suricata" /></td>
+              <td><app-status-badge [label]="row.zeek" /></td>
+              <td><app-status-badge [label]="row.database" /></td>
+              <td>{{ row.peersTotal === null ? 'N/A' : row.peersOnline + '/' + row.peersTotal }}</td>
+              <td>{{ row.lastSuccess | ago: clock.now() }}</td>
+              <td>
+                @if (row.error) { <div class="error">{{ row.error }}</div> }
+                @for (p of row.problems; track p) { <div class="problems">{{ p }}</div> }
+                @if (!row.error && !row.problems.length) { <span class="muted">none</span> }
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="grid grid-2">
+    <div class="panel">
+      <h2 class="panel-title">API response times</h2>
+      <p class="panel-note">GET /health, last 30 polls per node, measured by this browser.</p>
+      @if (hasLatency()) {
+        <app-chart [config]="latencyChart()" [height]="260" label="API response time per node" />
+      } @else { <p class="muted">No measurement yet.</p> }
+    </div>
+    <div class="panel">
+      <h2 class="panel-title">Peer connectivity</h2>
+      <p class="panel-note">Row: the reporting node; column: the peer as that node sees it (GET /nodes).</p>
+      <table class="data mat-mdc-table matrix">
+        <thead><tr><th>from \ to</th>@for (id of matrix().ids; track id) { <th>{{ id }}</th> }</tr></thead>
+        <tbody>
+          @for (from of matrix().ids; track from) {
+            <tr><th>{{ from }}</th>
+              @for (to of matrix().ids; track to) {
+                <td>
+                  @if (matrix().cells[from][to] === 'self') { <span class="muted">—</span> }
+                  @else { <app-status-badge [label]="matrix().cells[from][to]" /> }
+                </td>
+              }
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>

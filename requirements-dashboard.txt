@@ -1,0 +1,32 @@
+# Dashboard dependencies (on top of requirements.txt), pinned to versions the
+# tests passed with, each released at least two weeks before 2026-11-28.
+# Only the machine running the dashboard needs them; fog nodes do not.
+#
+#   python -m pip install -r requirements.txt -r requirements-dashboard.txt && python -m pip install --no-deps .
+altair==6.3.0
+attrs==26.1.0
+charset-normalizer==3.5.2
+itsdangerous==2.2.0
+jinja2==3.1.6
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+markupsafe==3.0.4
+narwhals==2.28.0
+numpy==2.5.4
+packaging==26.3
+pandas==3.1.1
+pillow==13.0.0
+plotly==7.1.0
+protobuf==7.36.2
+pyarrow==26.0.1
+pydeck==0.9.3
+python-dateutil==4.0.0
+python-multipart==0.0.33
+referencing==0.37.0
+requests==2.34.2
+rpds-py==2026.9.1
+streamlit==1.67.0
+tzdata==2026.6
+urllib3==2.8.0
+watchdog==7.1.0
+websockets==17.4

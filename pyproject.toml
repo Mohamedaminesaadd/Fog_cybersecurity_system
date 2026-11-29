@@ -17,7 +17,18 @@ dependencies = [
     "aiosqlite>=0.20,<1",
 ]
 
+[project.scripts]
+# Same as `python -m fog_agent.main` and `python -m fog_agent.preflight`.
+fogshield = "fog_agent.main:main"
+fogshield-preflight = "fog_agent.preflight:main"
+
 [project.optional-dependencies]
+# Monitoring dashboard (docs/dashboard.md). Not needed on fog nodes.
+dashboard = [
+    "streamlit>=1.40,<2",
+    "plotly>=6,<8",
+    "pandas>=2.2,<4",
+]
 dev = [
     "pytest>=8",
     "pytest-asyncio>=0.24",

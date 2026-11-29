@@ -19,7 +19,7 @@ Every alert carries an `assessment` and a heuristic `confidence` in [0, 1]
 |---|---|---|
 | `observed_suspicious_activity` | A heuristic matched; plausible benign explanations exist. Confidence below 0.7. | origin node |
 | `locally_detected_threat` | Strong local evidence: repeated, mostly failed, or corroborated by independent indicators. Confidence 0.7 or more. | origin node |
-| `collaboratively_confirmed_threat` | Peer nodes voted to confirm it. | **only** derived from a final, confirmed voting round (`effective_assessment`, see [voting.md](voting.md)) |
+| `collaboratively_confirmed_threat` | Peer nodes voted to confirm it. | **only** derived from a final, confirmed voting round (`effective_assessment`, see [voting_protocol.md](voting_protocol.md)) |
 
 An `Alert` that claims `collaboratively_confirmed_threat` itself is refused
 by the model, so a single (possibly compromised) node cannot assert it.

@@ -11,7 +11,8 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from fog_agent.models.alerts import Alert
-from fog_agent.models.common import NodeId, UtcDatetime
+from fog_agent.models.common import IPAddress, NodeId, Port, Protocol, Severity, UtcDatetime
+from fog_agent.models.events import EventSource, EventType
 from fog_agent.models.votes import RoundResult, Vote
 
 #: Header in which a node names itself. Informational today (identity comes from
@@ -136,3 +137,45 @@ class StatusReport(BaseModel):
     peers_online: int
     peers_total: int
     outbox: dict[str, int] = {}
+    #: Rows held in this node's database: events, alerts, peer_alerts, voting_rounds, votes.
+    storage: dict[str, int] = {}
+    #: This node's own alerts per severity (exact counts from its database).
+    alerts_by_severity: dict[str, int] = {}
+
+
+class EventSummary(BaseModel):
+    """One stored event without its raw sensor record (``GET /events``)."""
+
+    event_id: str
+    node_id: NodeId
+    timestamp: UtcDatetime
+    source: EventSource
+    event_type: EventType
+    source_ip: IPAddress | None = None
+    destination_ip: IPAddress | None = None
+    source_port: Port | None = None
+    destination_port: Port | None = None
+    protocol: Protocol | None = None
+    severity: Severity | None = None
+
+
+class EventList(BaseModel):
+    """Answer to ``GET /events``: this node's own events, newest first."""
+
+    node_id: NodeId
+    events: list[EventSummary]
+
+
+class TimelineBucket(BaseModel):
+    #: Start of the hour (event time, UTC).
+    hour: UtcDatetime
+    source: EventSource
+    count: int
+
+
+class EventTimeline(BaseModel):
+    """Answer to ``GET /events/timeline``: this node's events per hour and sensor (exact counts)."""
+
+    node_id: NodeId
+    since: UtcDatetime
+    buckets: list[TimelineBucket]

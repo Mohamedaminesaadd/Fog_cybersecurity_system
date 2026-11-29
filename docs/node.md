@@ -28,7 +28,7 @@ For each batch read by a collector:
 A separate task sends queued alerts to the peers and opens a voting round on
 each (`VOTING__OPEN_ROUNDS_FOR_LOCAL_ALERTS`, on by default; when off, alerts
 are only shared). Peers' alerts, rounds and votes arrive through the API, and
-the node votes in its peers' rounds (see [voting.md](voting.md)).
+the node votes in its peers' rounds (see [voting_protocol.md](voting_protocol.md)).
 
 ## Tasks and supervision
 
@@ -78,7 +78,7 @@ stopping the server and kill the process before step 5.
 | Endpoint | Shows |
 |---|---|
 | `GET /health` | `ok`, or `degraded` if storage is unavailable or a component is failing (`problems`); peers online; outbox sizes |
-| `GET /status` | every task's state (`running`, `restarting`, `stopped`, `disabled`), restarts and last error; counters per collector (lines read, malformed, rotations...), normaliser, detector and pipeline (events stored and duplicate, alerts raised and published, storage failures); publish queue; peers |
+| `GET /status` | every task's state (`running`, `restarting`, `stopped`, `disabled`), restarts and last error; counters per collector (lines read, malformed, rotations...), normaliser, detector and pipeline since start (events stored and duplicate, alerts raised and published, storage failures); rows in the database (`storage`: events, alerts, peer alerts, rounds, votes); publish queue; peers |
 
 Both answer the node itself and its peers only (`403` for anyone else).
 Offline peers never make a node `degraded`: it keeps working alone.

@@ -1,0 +1,110 @@
+<div class="page">
+  @if (waiting()) {
+    <app-state-panel kind="loading" title="Contacting the fog nodes…"
+      message="Each node is queried directly; a node that does not answer only affects its own figures." />
+  } @else {
+    @if (metrics().notReporting.length) {
+      <div class="notice" role="status">
+        Totals include {{ metrics().reportingNodes.length ? metrics().reportingNodes.join(', ') : 'no node' }} only.
+        No figures from {{ metrics().notReporting.join(', ') }} (offline, or not exposing GET /status).
+      </div>
+    }
+
+    <section class="grid grid-kpi" aria-label="Key figures">
+      <app-kpi-card label="Fog nodes" [value]="metrics().configuredNodes" note="configured in this dashboard" />
+      <app-kpi-card label="Online" [value]="metrics().onlineNodes.length" tone="ok"
+        [note]="metrics().onlineNodes.join(', ') || null" />
+      <app-kpi-card label="Offline" [value]="metrics().offlineNodes.length"
+        [tone]="metrics().offlineNodes.length ? 'bad' : 'neutral'" [note]="metrics().offlineNodes.join(', ') || null" />
+      <app-kpi-card label="Total events" [value]="metrics().events | na" note="stored on the reporting nodes" tone="info" />
+      <app-kpi-card label="Security alerts" [value]="metrics().alerts | na" note="raised by the reporting nodes" />
+      <app-kpi-card label="Critical alerts" [value]="metrics().criticalAlerts | na"
+        [tone]="metrics().criticalAlerts ? 'bad' : 'neutral'" />
+      <app-kpi-card label="Voting rounds" [value]="metrics().rounds" note="distinct rounds known" />
+      <app-kpi-card label="Confirmed" [value]="metrics().finalOutcomes.confirmed" tone="ok"
+        note="final, collaboratively confirmed" />
+      <app-kpi-card label="No result" [value]="metrics().roundStatuses.insufficient_participation"
+        note="insufficient participation" />
+    </section>
+
+    <section class="grid grid-3">
+      <div class="panel">
+        <h2 class="panel-title">Node availability</h2>
+        <app-chart [config]="availabilityChart()" [height]="220" label="Online and offline nodes" />
+      </div>
+      <div class="panel">
+        <h2 class="panel-title">Alerts by severity</h2>
+        <p class="panel-note">Exact counts from each reporting node's database.</p>
+        @if (severityChart(); as config) {
+          <app-chart [config]="config" [height]="200" label="Alerts by severity" />
+        } @else {
+          <app-state-panel title="N/A" message="No node reported its alert counts." />
+        }
+      </div>
+      <div class="panel">
+        <h2 class="panel-title">Collaborative voting</h2>
+        <p class="panel-note">Each round counted once, as its origin node computed it.</p>
+        <app-chart [config]="votingChart()" [height]="200" label="Voting rounds by status" />
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2 class="panel-title">Events over time</h2>
+      <p class="panel-note">Events per hour on each node (GET /events/timeline, exact counts).</p>
+      @if (hasTimeline()) {
+        <app-chart [config]="timelineChart()" [height]="260" label="Events per hour and node" />
+      } @else {
+        <app-state-panel title="No timeline available" message="No reachable node returned its event timeline yet." />
+      }
+    </section>
+
+    <section class="grid grid-2">
+      <div class="panel">
+        <h2 class="panel-title">Recent security alerts</h2>
+        @if (recentAlerts().length) {
+          <div class="table-wrap">
+            <table class="data mat-mdc-table">
+              <thead><tr><th>Time</th><th>Origin</th><th>Type</th><th>Source</th><th>Severity</th><th>Status</th></tr></thead>
+              <tbody>
+                @for (row of recentAlerts(); track row.alert.alertId) {
+                  <tr>
+                    <td>{{ row.alert.createdAt | date: 'MMM d, HH:mm:ss' }}</td>
+                    <td>{{ row.alert.originNodeId }}</td>
+                    <td>{{ categories[row.alert.category] }}</td>
+                    <td class="mono">{{ row.alert.sourceIp | na }}</td>
+                    <td><app-severity-badge [severity]="row.alert.severity" /></td>
+                    <td><app-status-badge [label]="row.collaborative.label" [status]="row.collaborative.kind" /></td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+          <a routerLink="/alerts" class="more">All alerts →</a>
+        } @else {
+          <app-state-panel title="No security alert" message="The reachable nodes have not raised any alert." />
+        }
+      </div>
+      <div class="panel">
+        <h2 class="panel-title">Recent node activity</h2>
+        <p class="panel-note">Pipeline counters since each node started (GET /status).</p>
+        <div class="table-wrap">
+          <table class="data mat-mdc-table">
+            <thead><tr><th>Node</th><th>Status</th><th>Uptime</th><th>Events stored</th><th>Alerts raised</th><th>Last answer</th></tr></thead>
+            <tbody>
+              @for (row of activity(); track row.nodeId) {
+                <tr>
+                  <td><a [routerLink]="['/nodes', row.nodeId]">{{ row.nodeId }}</a></td>
+                  <td><app-status-badge [label]="row.online ? 'online' : 'offline'" /></td>
+                  <td>{{ row.uptimeSeconds | duration }}</td>
+                  <td>{{ row.eventsStored | na }}</td>
+                  <td>{{ row.alertsRaised | na }}</td>
+                  <td>{{ row.lastSuccess | ago: clock.now() }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  }
+</div>

@@ -1,0 +1,4 @@
+.shell { height: 100vh; background: var(--fs-bg); }
+mat-sidenav { border-right: none; background: var(--fs-surface); }
+mat-sidenav-content { background: var(--fs-bg); }
+main { min-height: calc(100vh - 57px); }

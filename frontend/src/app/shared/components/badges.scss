@@ -1,0 +1,38 @@
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--fs-surface-2);
+  border: 1px solid var(--fs-border);
+  color: var(--fs-text-muted);
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.tone-ok { color: var(--fs-ok); }
+.tone-warn { color: var(--fs-warn); }
+.tone-bad { color: var(--fs-bad); }
+.tone-info { color: var(--fs-info); }
+.tone-neutral { color: var(--fs-text-muted); }
+
+.severity {
+  display: inline-block;
+  min-width: 64px;
+  text-align: center;
+  padding: 2px 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border: 1px solid currentColor;
+  background: var(--fs-surface-2);
+}
+.severity-critical { color: var(--fs-critical); }
+.severity-high { color: var(--fs-bad); }
+.severity-medium { color: var(--fs-warn); }
+.severity-low { color: var(--fs-info); }
+.severity-info, .severity-none { color: var(--fs-text-muted); }

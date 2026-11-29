@@ -1,0 +1,85 @@
+# FogShield fog node agent: systemd service TEMPLATE.
+#
+# Nothing in this repository installs, enables or starts it. An administrator
+# does that by hand once the node is prepared (docs/deployment.md):
+#
+#   sudo install -m 0644 /opt/fogshield/share/fogshield.service /etc/systemd/system/fogshield.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now fogshield
+#
+# Expects: the unprivileged system user and group "fogshield", with read access
+# to the Suricata and Zeek logs; FogShield installed in /opt/fogshield
+# (deployment/install.sh); the node's configuration in /etc/fogshield/fogshield.env.
+# The same unit serves every node: only the configuration file differs.
+
+[Unit]
+Description=FogShield fog node agent (collaborative security monitoring)
+Documentation=file:/opt/fogshield/share/doc/deployment.md
+# Start once the network, and WireGuard if it is managed by wg-quick, are up.
+# These lines only order the start; they do not start or change WireGuard.
+Wants=network-online.target
+After=network-online.target wg-quick@wg0.service
+
+[Service]
+Type=exec
+User=fogshield
+Group=fogshield
+ExecStart=/opt/fogshield/venv/bin/fogshield --env-file /etc/fogshield/fogshield.env
+WorkingDirectory=/opt/fogshield
+
+# /var/lib/fogshield (database, collector offsets), created for and owned by fogshield.
+StateDirectory=fogshield
+StateDirectoryMode=0750
+UMask=0077
+
+# SIGTERM stops the node gracefully (SHUTDOWN_TIMEOUT_SECONDS, 10 s by default):
+# collectors finish their batch, offsets are saved, the database is closed.
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+# Restart after a crash or a failed start (e.g. WireGuard not up yet), but not
+# after exit code 2: an invalid configuration does not fix itself.
+Restart=on-failure
+RestartSec=10s
+RestartPreventExitStatus=2
+
+# Logs are JSON lines on stderr, collected by journald: journalctl -u fogshield
+SyslogIdentifier=fogshield
+
+# --- Sandboxing ------------------------------------------------------------------
+# The agent only reads logs, writes /var/lib/fogshield and talks HTTP inside
+# WireGuard. It needs no capability and nothing else on the file system.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+RemoveIPC=yes
+
+# Network allow-list for this service's own sockets only (not a host firewall
+# rule): the WireGuard network and loopback. Adjust it if your WireGuard
+# network is not 10.8.0.0/24. The API itself binds to NODE_IP only.
+IPAddressDeny=any
+IPAddressAllow=10.8.0.0/24 localhost
+
+[Install]
+WantedBy=multi-user.target

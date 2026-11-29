@@ -86,11 +86,25 @@ def test_loopback_is_allowed_for_local_multi_node_development(settings_from_env)
     settings = settings_from_env(
         NODE_IP="127.0.0.1",
         API_PORT="8801",
-        PEER_NODES="FOG-02@127.0.0.1:8802,FOG-03@127.0.0.1:8803",
+        PEER_NODES="FOG-02@127.0.0.2:8802,FOG-03@127.0.0.3:8803",
     )
 
     assert settings.bind_host == "127.0.0.1"
     assert len(settings.peer_nodes) == 2
+
+
+@pytest.mark.parametrize(
+    "peers",
+    [
+        "FOG-02@127.0.0.1:8802,FOG-03@127.0.0.1:8803",  # every node on one address, different ports
+        "FOG-02@10.8.0.3:8800,FOG-03@10.8.0.3:8801",  # two peers on one address
+    ],
+)
+def test_nodes_must_not_share_an_address(settings_from_env, peers):
+    # Identity is the source address: shared addresses would make nodes indistinguishable
+    # (and used to crash the node at startup instead of failing validation).
+    with pytest.raises(ValidationError, match="each needs its own"):
+        settings_from_env(NODE_IP="127.0.0.1", API_PORT="8801", PEER_NODES=peers)
 
 
 def test_real_environment_overrides_env_file(clean_env, tmp_path):

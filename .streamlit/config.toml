@@ -1,0 +1,17 @@
+# Streamlit settings for the FogShield dashboard (read when Streamlit is started
+# from the repository root: streamlit run fog_agent/dashboard/app.py).
+
+[server]
+# Listen on this machine only. The dashboard shows security data: reach it
+# through an SSH tunnel (ssh -L 8501:127.0.0.1:8501 <node>), never publicly.
+address = "127.0.0.1"
+port = 8501
+headless = true
+
+[browser]
+# Do not send usage statistics to Streamlit.
+gatherUsageStats = false
+serverAddress = "127.0.0.1"
+
+[client]
+showErrorDetails = false

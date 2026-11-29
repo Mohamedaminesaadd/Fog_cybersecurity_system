@@ -169,6 +169,14 @@ class AlertRepository:
             row = await (await connection.execute("SELECT COUNT(*) FROM alerts")).fetchone()
         return int(row[0])
 
+    async def count_by_severity(self) -> dict[str, int]:
+        """Number of own alerts per severity (severities without alerts are absent)."""
+        async with self._db.reader() as connection:
+            rows = await (await connection.execute(
+                "SELECT severity, COUNT(*) FROM alerts GROUP BY severity"
+            )).fetchall()
+        return {row[0]: int(row[1]) for row in rows}
+
     async def query(
         self,
         *,

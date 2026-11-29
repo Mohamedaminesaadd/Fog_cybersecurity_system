@@ -43,7 +43,7 @@ The first stored version always wins.
 
 Votes may arrive before their round and before the alert they refer to;
 they are kept (no foreign keys). The voting rules are in
-[voting.md](voting.md); storage applies each of them in one transaction.
+[voting_protocol.md](voting_protocol.md); storage applies each of them in one transaction.
 Closing a round reads its votes and stores the result in the same
 transaction, so no vote can slip in between.
 

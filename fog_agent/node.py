@@ -62,7 +62,14 @@ from fog_agent.detection import LocalDetector
 from fog_agent.models.alerts import Alert
 from fog_agent.models.common import utc_now
 from fog_agent.normalization import EventNormalizer
-from fog_agent.storage import AlertRepository, Database, EventRepository, StorageError, StoreResult
+from fog_agent.storage import (
+    AlertRepository,
+    Database,
+    EventRepository,
+    PeerAlertRepository,
+    StorageError,
+    StoreResult,
+)
 from fog_agent.voting import VotingEngine, VotingError
 
 logger = logging.getLogger(__name__)
@@ -527,6 +534,18 @@ class FogNode:
         collectors = await asyncio.to_thread(
             lambda: {c.name: dataclasses.asdict(c.stats) for c in self.collectors}
         )
+        storage: dict[str, int] = {}
+        try:
+            storage = {
+                "events": await self.events.count(),
+                "alerts": await self.alerts.count(),
+                "peer_alerts": await PeerAlertRepository(self.database).count(),  # type: ignore[arg-type]
+                "voting_rounds": await self.voting.repository.count_rounds(),
+                "votes": await self.voting.repository.count(),
+            }
+            by_severity = await self.alerts.count_by_severity()
+        except StorageError:
+            by_severity = {}  # reported by /health; the rest of the status is still useful
         now = self._clock()
         return StatusReport(
             node_id=self.settings.node_id,
@@ -544,4 +563,6 @@ class FogNode:
             peers_online=self.registry.online_count,
             peers_total=len(self.registry.states()),
             outbox=self.peer_client.outbox_sizes() if self.peer_client else {},
+            storage=storage,
+            alerts_by_severity=by_severity,
         )

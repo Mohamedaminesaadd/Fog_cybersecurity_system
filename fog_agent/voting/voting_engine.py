@@ -3,7 +3,7 @@
 There is no coordinator and no fixed leader. Any node can open a voting
 round on an alert it holds; every node stores the votes it receives and
 computes the result itself, from its own copy of the votes. The full
-protocol, its rules and its limitations are in ``docs/voting.md``.
+protocol, its rules and its limitations are in ``docs/voting_protocol.md``.
 
 One round, as seen by one node
 ------------------------------
@@ -19,10 +19,13 @@ One round, as seen by one node
    voted. Its result is then ``FINAL`` (quorum reached: confirmed, rejected
    or inconclusive) or ``INSUFFICIENT_PARTICIPATION``, and is stored as is.
 5. After insufficient participation the alert's origin opens the next round,
-   up to ``max_rounds_per_alert``. A final result is never re-voted.
+   up to ``max_rounds_per_alert``. A node never *opens* a round on an alert it
+   holds a final result for, but it still takes part in a round its peers
+   open: their view may differ (lost or late votes), and refusing would leave
+   the origin unable to conclude. Its own standing stays its first final result.
 
 This protocol is not Byzantine fault tolerant and does not guarantee that
-all nodes reach the same result (see the limitations in docs/voting.md).
+all nodes reach the same result (see the limitations in docs/voting_protocol.md).
 """
 
 from __future__ import annotations
@@ -348,6 +351,9 @@ class VotingEngine:
         self._clock = clock
         self._cast_lock = asyncio.Lock()
         self._wakeup = asyncio.Event()
+        #: Own alerts' rounds that closed without enough votes, to reopen at the next tick
+        #: (whichever path closed them: deadline check, a late vote, opening another round).
+        self._to_reopen: list[RoundResult] = []
 
     @classmethod
     def from_settings(
@@ -452,9 +458,8 @@ class VotingEngine:
         alert = await self.find_alert(round_.alert_id)
         if alert is not None and alert.origin_node_id != round_.origin_node_id:
             raise RoundConflictError(f"this node holds alert {round_.alert_id} from {alert.origin_node_id}")
-        rounds = await self.repository.rounds_for_alert(round_.alert_id)
-        self._check_not_decided([stored for stored in rounds if stored.round.round != round_.round])
-
+        # No _check_not_decided here: even if this node already holds a final result,
+        # the initiator does not (its view differs), so this node still takes part.
         result = await self.repository.add_round(round_, received_from=sender)
         if result is RoundStoreResult.CONFLICT:
             raise RoundConflictError("this round is already known with another origin node")
@@ -542,11 +547,21 @@ class VotingEngine:
         return await self._close(round_id)
 
     async def _close(self, round_id: str) -> RoundResult | None:
+        closed_now = False
+
         def decide(round_: VotingRound, votes: list[Vote], conflicted: frozenset[str]) -> RoundResult:
+            nonlocal closed_now
+            closed_now = True  # only called when this call actually closes the round
             return self._tally(round_, votes, conflicted, closing=True)
 
         result = await self.repository.close_round(round_id, decide)
-        if result is not None:
+        if result is not None and closed_now:
+            if (self.config.reopen_on_insufficient_participation
+                    and result.status is RoundStatus.INSUFFICIENT_PARTICIPATION
+                    and result.origin_node_id == self.node_id
+                    and result.round < self.config.max_rounds_per_alert):
+                self._to_reopen.append(result)
+                self.notify()
             logger.info(
                 "voting round closed",
                 extra={"event": "voting.round_closed", "round_id": round_id, "alert_id": result.alert_id,
@@ -612,18 +627,15 @@ class VotingEngine:
         """One maintenance pass: close due rounds, reopen own alerts' failed rounds, cast pending votes."""
         closed = await self._close_due_rounds()
         reopened = []
-        if self.config.reopen_on_insufficient_participation:
-            for result in closed:
-                if (result.status is RoundStatus.INSUFFICIENT_PARTICIPATION
-                        and result.origin_node_id == self.node_id
-                        and result.round < self.config.max_rounds_per_alert):
-                    try:
-                        reopened.append(await self.open_round(result.alert_id))
-                    except VotingError as exc:
-                        logger.info(
-                            "not reopening voting round",
-                            extra={"event": "voting.reopen_skipped", "alert_id": result.alert_id, "reason": str(exc)},
-                        )
+        while self._to_reopen:
+            result = self._to_reopen.pop(0)
+            try:
+                reopened.append(await self.open_round(result.alert_id))
+            except VotingError as exc:
+                logger.info(
+                    "not reopening voting round",
+                    extra={"event": "voting.reopen_skipped", "alert_id": result.alert_id, "reason": str(exc)},
+                )
         cast = await self.cast_pending_votes()
         return VotingActivity(closed=closed, reopened=reopened, cast=cast)
 

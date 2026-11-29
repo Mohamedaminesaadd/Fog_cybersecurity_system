@@ -20,13 +20,15 @@ FOG-01 10.8.0.1:8800  <──►  FOG-02 10.8.0.3:8800
 | `GET /nodes` | this node and every peer with status, last seen, last error | `200` |
 | `POST /alerts` | a peer submits an alert **it originated** | `201` inserted, `200` duplicate, `403`, `409`, `413`, `422`, `503` |
 | `GET /alerts?scope=local\|peer&since=&source_ip=&limit=` | own or received alerts, newest first | `200` |
+| `GET /events?source=&event_type=&source_ip=&destination_ip=&protocol=&since=&until=&limit=` | this node's own events, newest first, **without** their raw sensor records | `200`, `422` |
+| `GET /events/timeline?hours=` | this node's events per hour and sensor (exact counts, 1 to 168 hours) | `200`, `422` |
 | `POST /rounds` | a peer announces a voting round **it opened** | `201` inserted, `200` duplicate/updated/stale, `403`, `409`, `422` |
 | `POST /votes` | a peer submits **its own** vote in a round | `201` inserted, `200` duplicate, `403` (e.g. the alert's origin voting), `409` (second vote in the round, or round closed), `422` |
 | `GET /rounds?alert_id=&limit=` | this node's own results for the rounds it knows | `200` |
 | `GET /rounds/{round_id}` | this node's result for one round, the votes behind it and any conflicting votes | `200`, `404` |
 | `POST /alerts/{alert_id}/rounds?timeout_seconds=` | **this node only**: open a voting round on an alert it holds | `201`, `403` from a peer, `404`, `409`, `422` |
 
-The voting endpoints and their rules are described in [voting.md](voting.md).
+The voting endpoints and their rules are described in [voting_protocol.md](voting_protocol.md).
 
 Re-sending a message is always safe: duplicates are acknowledged with `200`
 and not stored twice. Bodies are validated by the same Pydantic models used
@@ -47,7 +49,9 @@ before being buffered. `/docs` and `/openapi.json` are disabled.
 ### Who is calling? (authentication, today and later)
 
 Every request must come from a configured peer or from the node itself.
-Anything else gets `403`. The caller is identified by its **source address**:
+Anything else gets `403`, for every path, before the request is read (so an
+unknown caller learns nothing about the API and cannot make the node parse
+its payloads). The caller is identified by its **source address**:
 WireGuard binds each peer's tunnel address to its key, so a packet from
 `10.8.0.3` was sent with FOG-02's key. This holds **only if each peer's
 `AllowedIPs` is its own /32** on every node. On top of that:
@@ -55,7 +59,15 @@ WireGuard binds each peer's tunnel address to its key, so a packet from
 - a node may only submit alerts whose `origin_node_id` is itself, rounds
   whose `initiator_node_id` is itself, and votes whose `voter_node_id` is itself;
 - the `X-FogShield-Node` header must match the address, if present;
-- `X-Forwarded-For` and other proxy headers are never trusted (`proxy_headers=False`).
+- `X-Forwarded-For` and other proxy headers are never trusted (`proxy_headers=False`);
+- the `Host` header must be the node's own address, else `400` (protects
+  against DNS rebinding through a browser);
+- a write request carrying an `Origin` header (that is, sent by a web page) is
+  refused with `403` (cross-site request forgery);
+- browsers may read the API only from the origins listed in
+  `API_CORS_ORIGINS` (CORS, `GET` only, no credentials; empty by default).
+  This is for the monitoring dashboard ([frontend.md](frontend.md)) and never
+  replaces caller identity.
 
 Endpoints depend only on the `PeerAuthenticator` interface
 (`communication/auth.py`). Moving to mTLS later means adding an authenticator

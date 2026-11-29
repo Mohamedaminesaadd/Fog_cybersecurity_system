@@ -2,7 +2,7 @@
 
 These are data shapes only. The rules (who may vote, quorum and majority,
 deadlines, duplicates) live in :mod:`fog_agent.voting.voting_engine` and are
-documented in ``docs/voting.md``.
+documented in ``docs/voting_protocol.md``.
 
 Two messages travel between nodes:
 
@@ -57,7 +57,7 @@ def compute_round_id(alert_id: str, round_number: int) -> str:
     """Identifier of round ``round_number`` on ``alert_id``.
 
     It does not depend on who opened the round, so two nodes opening the same
-    round at the same time open *one* round (see the merge rule in docs/voting.md).
+    round at the same time open *one* round (see the merge rule in docs/voting_protocol.md).
     """
     return stable_hash("vote-round", alert_id, round_number)
 

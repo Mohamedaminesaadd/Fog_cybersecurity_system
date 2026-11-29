@@ -8,6 +8,8 @@ Endpoints
 ``GET /nodes``                 this node and every configured peer with its last known status
 ``POST /alerts``               a peer submits one of *its own* alerts
 ``GET /alerts``                this node's own alerts (``scope=local``) or received ones (``scope=peer``)
+``GET /events``                this node's own events, without raw records (filters, newest first)
+``GET /events/timeline``       this node's events per hour and sensor (exact counts)
 ``POST /rounds``               a peer announces a voting round *it opened*
 ``POST /votes``                a peer submits *its own* vote in a round
 ``GET /rounds``                this node's results for its known rounds (``?alert_id=``)
@@ -48,6 +50,7 @@ from typing import TYPE_CHECKING, Annotated, Literal
 
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -58,18 +61,24 @@ from fog_agent.communication.schemas import (
     NODE_HEADER,
     AlertList,
     AlertRecord,
+    EventList,
+    EventSummary,
+    EventTimeline,
     HealthReport,
     RoundDetail,
     StatusReport,
     SubmissionResult,
+    TimelineBucket,
 )
 from fog_agent.models.alerts import Alert
-from fog_agent.models.common import HexDigest, IPAddress, utc_now
+from fog_agent.models.common import HexDigest, IPAddress, Protocol, utc_now
+from fog_agent.models.events import EventSource, EventType
 from fog_agent.models.node import NodeInfo, NodeStatus
 from fog_agent.models.votes import RoundResult, Vote, VotingRound
 from fog_agent.storage import (
     AlertRepository,
     Database,
+    EventRepository,
     PeerAlertRepository,
     RoundStoreResult,
     StorageError,
@@ -166,11 +175,98 @@ class RequestSizeLimit:
         return JSONResponse({"detail": f"request body exceeds {self.max_bytes} bytes"}, status_code=413)
 
 
+class CallerFilter:
+    """Refuse requests from unknown addresses before anything reads them.
+
+    Outermost layer: an unknown caller gets ``403`` for every path, before the
+    body is read or parsed, so it learns nothing about the API (no validation
+    details, no route discovery) and cannot make the node parse its payloads.
+    """
+
+    def __init__(self, app: ASGIApp, authenticator: PeerAuthenticator) -> None:
+        self.app = app
+        self.authenticator = authenticator
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
+        if await self.authenticator.identify(request) is None:
+            logger.warning(
+                "refusing request from an unknown address",
+                extra={"event": "api.unknown_caller", "client": request.client.host if request.client else None,
+                       "path": request.url.path[:200]},
+            )
+            await JSONResponse({"detail": "caller is not a known fog node"}, status_code=403)(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+class HostFilter:
+    """Refuse requests whose ``Host`` header is not this node's own address.
+
+    Peers and the dashboard always address a node by its IP. A browser tricked
+    by DNS rebinding (a malicious site whose name suddenly resolves to a node's
+    address) sends the attacker's host name instead: without this check, such a
+    page could read the API with the identity of the machine the browser runs on.
+    """
+
+    def __init__(self, app: ASGIApp, address: str) -> None:
+        self.app = app
+        self.address = address.lower()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        host = dict(scope["headers"]).get(b"host", b"").decode("latin-1").strip().lower()
+        name = host[1:host.index("]")] if host.startswith("[") and "]" in host else host.rsplit(":", 1)[0]
+        if name != self.address:
+            logger.warning(
+                "refusing request for another host name",
+                extra={"event": "api.unexpected_host", "host": host[:100], "path": scope.get("path", "")[:200]},
+            )
+            await JSONResponse({"detail": "unexpected Host header: address this node by its IP"},
+                               status_code=400)(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+class BrowserWriteFilter:
+    """Refuse every non-read request that comes from a web page (it carries an ``Origin`` header).
+
+    Peers and command-line clients never send ``Origin``; browsers always do on
+    cross-origin writes. CORS only hides answers from a page, it does not stop a
+    browser from *sending* a simple request: without this check, any web page
+    open in a fog node's browser could make it submit requests as that node
+    (cross-site request forgery). The dashboard only reads.
+    """
+
+    SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["method"] not in self.SAFE_METHODS \
+                and any(name == b"origin" for name, _ in scope["headers"]):
+            logger.warning(
+                "refusing a write request sent by a web page",
+                extra={"event": "api.browser_write_refused", "method": scope["method"],
+                       "path": scope.get("path", "")[:200]},
+            )
+            await JSONResponse({"detail": "web pages may only read this API"}, status_code=403)(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
 def create_app(context: NodeContext) -> FastAPI:
     """Build the API of one node."""
     settings = context.settings
     config = settings.communication
     own_alerts = AlertRepository(context.database)
+    events = EventRepository(context.database)
     peer_alerts = PeerAlertRepository(context.database)
     voting = context.voting
 
@@ -182,7 +278,15 @@ def create_app(context: NodeContext) -> FastAPI:
         openapi_url=None,
     )
     app.state.context = context
+    # Middleware run in the reverse order of addition: CORS, Host, browser writes, caller, size, then the app.
     app.add_middleware(RequestSizeLimit, max_bytes=config.max_request_bytes)
+    app.add_middleware(CallerFilter, authenticator=context.authenticator)
+    app.add_middleware(BrowserWriteFilter)
+    app.add_middleware(HostFilter, address=settings.bind_host)
+    if settings.api_cors_origins:
+        # Browsers on these origins may read (GET) the answers; they still need a caller identity.
+        app.add_middleware(CORSMiddleware, allow_origins=settings.api_cors_origins, allow_methods=["GET"],
+                           allow_headers=[], allow_credentials=False, max_age=600)
 
     @app.exception_handler(StorageError)
     async def storage_unavailable(request: Request, exc: StorageError) -> JSONResponse:
@@ -204,11 +308,7 @@ def create_app(context: NodeContext) -> FastAPI:
     async def identify(request: Request) -> Caller:
         caller = await context.authenticator.identify(request)
         client = request.client.host if request.client else None
-        if caller is None:
-            logger.warning(
-                "refusing request from an unknown address",
-                extra={"event": "api.unknown_caller", "client": client, "path": request.url.path},
-            )
+        if caller is None:  # normally refused earlier by CallerFilter
             raise HTTPException(403, "caller is not a known fog node")
         claimed = request.headers.get(NODE_HEADER)
         if claimed is not None and claimed != caller.node_id:
@@ -331,6 +431,39 @@ def create_app(context: NodeContext) -> FastAPI:
             records = [AlertRecord(alert=r.alert, received_from=r.received_from, received_at=r.received_at)
                        for r in received]
         return AlertList(node_id=settings.node_id, scope=scope, alerts=records)
+
+    @app.get("/events", response_model=EventList)
+    async def list_events(
+        caller: Caller = Depends(identify),
+        source: EventSource | None = None,
+        event_type: EventType | None = None,
+        source_ip: IPAddress | None = None,
+        destination_ip: IPAddress | None = None,
+        protocol: Protocol | None = None,
+        since: AwareDatetime | None = None,
+        until: AwareDatetime | None = None,
+        limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+    ) -> EventList:
+        found = await events.query(
+            since=since, until=until, event_type=event_type, protocol=protocol,
+            source=source.value if source is not None else None,
+            source_ip=str(source_ip) if source_ip is not None else None,
+            destination_ip=str(destination_ip) if destination_ip is not None else None,
+            limit=limit,
+        )
+        summaries = [EventSummary.model_validate(event.model_dump(exclude={"raw_event"})) for event in found]
+        return EventList(node_id=settings.node_id, events=summaries)
+
+    @app.get("/events/timeline", response_model=EventTimeline)
+    async def events_timeline(
+        caller: Caller = Depends(identify),
+        hours: Annotated[int, Query(ge=1, le=168)] = 24,
+    ) -> EventTimeline:
+        now = context.clock()
+        since = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=hours - 1)
+        buckets = [TimelineBucket(hour=hour, source=source, count=count)
+                   for hour, source, count in await events.timeline(since=since)]
+        return EventTimeline(node_id=settings.node_id, since=since, buckets=buckets)
 
     @app.post(
         "/rounds",

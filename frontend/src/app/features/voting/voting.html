@@ -1,0 +1,74 @@
+<div class="page">
+  <p class="muted" style="margin: 0">
+    Each fog node counts the votes it received and computes its own result; this page only displays those results.
+    It never votes, coordinates or decides. Nodes can disagree when they did not receive the same votes.
+  </p>
+
+  <section class="grid grid-kpi" aria-label="Voting figures">
+    <app-kpi-card label="Voting rounds" [value]="metrics().rounds" note="distinct rounds known" />
+    <app-kpi-card label="Open" [value]="open()" tone="warn" note="provisional or quorum reached" />
+    <app-kpi-card label="Final: confirmed" [value]="metrics().finalOutcomes.confirmed" tone="ok" />
+    <app-kpi-card label="Final: rejected" [value]="metrics().finalOutcomes.rejected" tone="info" />
+    <app-kpi-card label="Final: inconclusive" [value]="metrics().finalOutcomes.inconclusive" />
+    <app-kpi-card label="No result" [value]="metrics().roundStatuses.insufficient_participation" tone="bad"
+      note="insufficient participation" />
+  </section>
+
+  @if (waiting()) {
+    <app-state-panel kind="loading" title="Contacting the fog nodes…" />
+  } @else if (!allRows().length) {
+    <app-state-panel title="No voting round" message="The reachable nodes report no voting round yet." />
+  } @else {
+    <section class="grid grid-2">
+      <div class="panel">
+        <h2 class="panel-title">Votes per round</h2>
+        <p class="panel-note">As counted by each round's origin node (latest 20 rounds).</p>
+        <app-chart [config]="chart()" [height]="280" label="Confirm, reject and abstain votes per round" />
+      </div>
+      <div class="panel">
+        <h2 class="panel-title">Rounds by status</h2>
+        <p class="panel-note">Each round counted once.</p>
+        <app-chart [config]="statusChart()" [height]="280" label="Voting rounds by status" />
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="toolbar">
+        <h2 class="panel-title" style="margin: 0">Rounds</h2>
+        <mat-button-toggle-group [value]="view()" (change)="view.set($event.value)" aria-label="Whose results">
+          <mat-button-toggle value="origin">Origin node's result</mat-button-toggle>
+          <mat-button-toggle value="all">Every node's result</mat-button-toggle>
+        </mat-button-toggle-group>
+      </div>
+      <div class="table-wrap">
+        <table class="data mat-mdc-table">
+          <thead>
+            <tr><th>Alert</th><th>Round</th><th>Computed by</th><th>Participating</th><th>Confirm</th><th>Reject</th>
+                <th>Abstain</th><th>Quorum</th><th>Status</th><th>Provisional result</th><th>Final result</th><th>Closes</th></tr>
+          </thead>
+          <tbody>
+            @for (row of rows(); track row.round.roundId + row.round.computedBy) {
+              <tr>
+                <td class="mono" [title]="row.round.alertId">{{ row.round.alertId | shortId: 10 }}</td>
+                <td>{{ row.round.round }}</td>
+                <td>{{ row.round.computedBy }}</td>
+                <td class="voters">{{ row.participating.join(', ') || 'none' }}
+                  @if (row.missing.length) { <span class="muted"> · missing {{ row.missing.join(', ') }}</span> }</td>
+                <td>{{ row.round.confirmCount }}</td>
+                <td>{{ row.round.rejectCount }}</td>
+                <td>{{ row.round.abstainCount }}</td>
+                <td>{{ row.participating.length }}/{{ row.round.quorum }}
+                  <app-status-badge [label]="row.quorumReached ? 'reached' : 'not reached'"
+                    [status]="row.quorumReached ? 'ok' : 'unknown'" /></td>
+                <td><app-status-badge [label]="row.round.status.replace('_', ' ')" [status]="row.round.status" /></td>
+                <td class="provisional">{{ row.provisionalResult ? row.provisionalResult + ' (may change)' : '—' }}</td>
+                <td class="final">{{ row.finalResult ?? '—' }}</td>
+                <td>{{ row.round.closesAt | date: 'HH:mm:ss' }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>
+  }
+</div>

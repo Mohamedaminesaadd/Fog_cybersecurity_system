@@ -96,7 +96,7 @@ def http(app, *, as_ip: str, headers: dict | None = None) -> httpx.AsyncClient:
     """Client calling ``app`` from ``as_ip`` (the caller's WireGuard address)."""
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, client=(as_ip, 40000)),
-        base_url="http://10.8.0.1:8800",
+        base_url=f"http://{app.state.context.settings.bind_host}:8800",  # the Host a real client sends
         headers=headers or {},
     )
 
@@ -126,6 +126,22 @@ async def test_unknown_addresses_are_refused(mesh, caplog):
 
     assert [r.status_code for r in responses] == [403, 403, 403]
     assert any(r.__dict__.get("event") == "api.unknown_caller" for r in caplog.records)
+
+
+async def test_unknown_callers_are_refused_before_their_request_is_read(mesh):
+    consumed = []
+
+    async def body():
+        consumed.append(True)
+        yield b"{not json" * 50_000  # invalid and oversized
+
+    async with http(mesh["FOG-01"].app, as_ip=UNKNOWN_IP) as client:
+        invalid = await client.post("/alerts", content=body(), headers={"content-type": "application/json"})
+        unknown_path = await client.get("/no-such-endpoint")
+
+    assert (invalid.status_code, invalid.json()) == (403, {"detail": "caller is not a known fog node"})
+    assert unknown_path.status_code == 403  # no route discovery either
+    assert consumed == []  # the body was never read, let alone parsed
 
 
 async def test_claimed_identity_must_match_the_address(mesh):
@@ -283,6 +299,43 @@ async def test_storage_failure_while_receiving_is_reported_as_503(mesh):
         response = await client.post("/alerts", json=payload(alert_from("FOG-02")))
 
     assert response.status_code == 503
+
+
+# --- API: events ---------------------------------------------------------------------
+
+
+async def test_events_are_listed_with_filters_and_without_raw_records(mesh):
+    from fog_agent.storage import EventRepository
+    from tests.factories import make_event
+
+    base = NOW - timedelta(minutes=30)
+    stored = [
+        make_event(timestamp=base),
+        make_event(timestamp=base + timedelta(minutes=1), destination_ip="10.8.0.9", raw_event={"n": 1}),
+        make_event(timestamp=base + timedelta(minutes=2), source="zeek", event_type="zeek.conn", protocol="udp",
+                   severity=None, source_ip="192.0.2.7", raw_event={"uid": "CSynth1"}),
+    ]
+    await EventRepository(mesh["FOG-01"].database).add_many(stored)
+
+    async with http(mesh["FOG-01"].app, as_ip=NODES["FOG-02"]) as client:
+        everything = (await client.get("/events")).json()
+        zeek = (await client.get("/events", params={"source": "zeek"})).json()
+        by_destination = (await client.get("/events", params={"destination_ip": "10.8.0.9"})).json()
+        by_filters = (await client.get("/events", params={
+            "event_type": "suricata.alert", "source_ip": "203.0.113.10", "protocol": "TCP",
+            "since": (base + timedelta(seconds=30)).isoformat(), "until": NOW.isoformat(), "limit": 1})).json()
+        invalid = await client.get("/events", params={"source": "syslog"})
+        bad_ip = await client.get("/events", params={"source_ip": "not-an-ip"})
+    async with http(mesh["FOG-01"].app, as_ip=UNKNOWN_IP) as stranger:
+        refused = await stranger.get("/events")
+
+    assert everything["node_id"] == "FOG-01"
+    assert [e["event_id"] for e in everything["events"]] == [e.event_id for e in reversed(stored)]  # newest first
+    assert all("raw_event" not in e for e in everything["events"])  # raw sensor records stay on the node
+    assert [e["source"] for e in zeek["events"]] == ["zeek"]
+    assert [e["destination_ip"] for e in by_destination["events"]] == ["10.8.0.9"]
+    assert [e["event_id"] for e in by_filters["events"]] == [stored[1].event_id]
+    assert (invalid.status_code, bad_ip.status_code, refused.status_code) == (422, 422, 403)
 
 
 # --- API: votes ---------------------------------------------------------------------
@@ -547,12 +600,33 @@ async def test_health_checks_update_peer_status(mesh, client, network):
 
 
 async def test_peer_answering_with_another_identity_is_marked_offline(mesh, client, network):
-    network.apps[NODES["FOG-03"]] = mesh["FOG-02"].app  # misconfigured address
+    from starlette.responses import Response
+
+    async def impostor(scope, receive, send):  # another machine now answers at FOG-03's address
+        async with http(mesh["FOG-02"].app, as_ip=NODES["FOG-01"]) as fog2:
+            body = (await fog2.get("/health")).content
+        await Response(body, media_type="application/json")(scope, receive, send)
+
+    network.apps[NODES["FOG-03"]] = impostor
 
     await client.check_peers()
 
     state = mesh["FOG-01"].registry.get("FOG-03")
     assert state.status is NodeStatus.OFFLINE and "answers as 'FOG-02'" in state.last_error
+
+
+async def test_requests_for_another_host_name_are_refused(mesh):
+    # DNS rebinding: a page on evil.example whose name now resolves to the node's address.
+    transport = httpx.ASGITransport(app=mesh["FOG-01"].app, client=(NODES["FOG-01"], 40000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://evil.example:8800") as browser:
+        rebound = await browser.get("/alerts")
+    async with httpx.AsyncClient(transport=transport, base_url="http://10.8.0.3:8800") as misdirected:
+        other_ip = await misdirected.get("/health")
+    async with http(mesh["FOG-01"].app, as_ip=NODES["FOG-01"]) as own:
+        by_address = await own.get("/health")
+
+    assert (rebound.status_code, other_ip.status_code, by_address.status_code) == (400, 400, 200)
+    assert "Host" in rebound.json()["detail"]
 
 
 async def test_health_checks_skip_peers_waiting_for_their_retry_time(client, network):

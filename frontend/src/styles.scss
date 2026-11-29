@@ -1,0 +1,118 @@
+@use '@angular/material' as mat;
+
+// FogShield light SOC theme. System fonts only: no request leaves for a font CDN.
+html {
+  color-scheme: light;
+  @include mat.theme((
+    color: (primary: mat.$blue-palette, tertiary: mat.$green-palette, theme-type: light),
+    typography: (plain-family: ('Inter', 'Segoe UI', system-ui, sans-serif),
+                 brand-family: ('Inter', 'Segoe UI', system-ui, sans-serif)),
+    density: -1,
+  ));
+}
+
+:root {
+  // Official FogShield palette
+  --color-primary: #B6D3FF;
+  --color-secondary: #D2E1C1;
+  --color-accent: #E6BA00;
+
+  // Light surfaces and accessible semantic aliases
+  --fs-bg: #F5FAF7;
+  --fs-surface: #FFFFFF;
+  --fs-surface-2: #F8F9FA;
+  --fs-border: #EDF0F5;
+  --fs-text: #25304F;
+  --fs-text-muted: #8992A8;
+  --fs-accent: #496FAE;
+  --fs-ok: #56764C;
+  --fs-warn: #806500;
+  --fs-bad: #B42318;
+  --fs-critical: #A11B55;
+  --fs-info: #496FAE;
+  --fs-shadow: 0 8px 24px rgba(37, 48, 79, 0.06);
+  // Material tables and fields on our surfaces
+  --mat-table-background-color: var(--fs-bg);
+  --mat-paginator-container-background-color: var(--fs-bg);
+  --mat-sidenav-container-background-color: var(--fs-bg);
+  --mat-sidenav-content-background-color: var(--fs-bg);
+  --mat-option-selected-state-label-text-color: var(--fs-text);
+  --mat-form-field-container-text-color: var(--fs-text);
+  --mat-form-field-label-text-color: var(--fs-text-muted);
+}
+
+html, body { height: 100%; }
+body {
+  margin: 0;
+  background: var(--fs-bg);
+  color: var(--fs-text);
+  font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
+  font-size: 14px;
+}
+
+a { color: var(--fs-accent); }
+code, .mono { font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace; font-size: 12px; }
+
+// Page building blocks shared by the feature pages
+.page { padding: 28px 32px 48px; display: flex; flex-direction: column; gap: 24px; max-width: 1680px; margin: 0 auto; }
+.grid { display: grid; gap: 16px; }
+.grid-kpi { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+.grid-2 { grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); }
+.grid-3 { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.panel {
+  background: var(--fs-surface);
+  border: 1px solid var(--fs-border);
+  border-radius: 16px;
+  padding: 20px;
+  min-width: 0;
+  box-shadow: var(--fs-shadow);
+}
+.panel-title { margin: 0 0 12px; font-size: 15px; font-weight: 650; color: var(--fs-text); letter-spacing: -0.01em; }
+.panel-note { margin: -6px 0 12px; font-size: 12px; color: var(--fs-text-muted); }
+.muted { color: var(--fs-text-muted); }
+.notice {
+  padding: 10px 14px; border-radius: 8px; font-size: 13px;
+  border: 1px solid var(--color-accent); color: var(--fs-warn); background: color-mix(in srgb, var(--color-accent) 16%, white);
+}
+.table-wrap { overflow-x: auto; }
+table.data { width: 100%; }
+table.data td, table.data th { white-space: nowrap; }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover td { background: var(--fs-surface-2); }
+.filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+.filters mat-form-field { width: 180px; }
+@media (max-width: 720px) {
+  .page { padding: 16px 12px 32px; }
+  .grid-2, .grid-3 { grid-template-columns: 1fr; }
+}
+
+// Plain data tables (small tables without the Material table directive)
+table.data { border-collapse: collapse; }
+table.data th { text-align: left; font-weight: 600; font-size: 12px; color: var(--fs-text-muted);
+                text-transform: uppercase; letter-spacing: 0.04em; padding: 8px 10px;
+                border-bottom: 1px solid var(--fs-border); background: var(--fs-surface-2); }
+table.data td { padding: 8px 10px; border-bottom: 1px solid var(--fs-border); }
+table.data tbody tr:last-child td { border-bottom: none; }
+table.data tbody tr:hover td { background: color-mix(in srgb, var(--color-primary) 18%, white); }
+a.more { display: inline-block; margin-top: 10px; }
+
+// Keep Angular Material surfaces aligned with the application light theme.
+mat-sidenav, .mat-drawer, .mat-mdc-menu-panel, .mat-mdc-dialog-container,
+.mat-mdc-select-panel, .mat-mdc-paginator { background: var(--fs-bg); color: var(--fs-text); }
+.mat-mdc-card, .mat-mdc-table { background: var(--fs-bg); color: var(--fs-text); }
+button.mat-mdc-stroked-button { border-color: var(--fs-accent); color: var(--fs-accent); border-radius: 10px; }
+button.mat-mdc-stroked-button:hover { background: color-mix(in srgb, var(--color-primary) 45%, white); }
+
+// Shared visual treatment for the standalone layout and inline component styles.
+app-sidebar { filter: drop-shadow(4px 0 16px rgba(37, 48, 79, 0.04)); }
+app-header { box-shadow: 0 1px 0 var(--fs-border), 0 6px 20px rgba(37, 48, 79, 0.04); }
+app-kpi-card .kpi { border-radius: 16px; box-shadow: var(--fs-shadow); border-top-width: 4px; }
+app-state-panel .state { background: var(--fs-surface); box-shadow: var(--fs-shadow); }
+app-chart .chart { border-radius: 12px; }
+// Keep the existing Chart.js datasets, while softening their saturation to fit
+// the pastel visual language without changing chart data or component logic.
+app-chart canvas { filter: saturate(.78); }
+
+@media (max-width: 960px) {
+  .page { padding: 22px 18px 36px; gap: 18px; }
+}

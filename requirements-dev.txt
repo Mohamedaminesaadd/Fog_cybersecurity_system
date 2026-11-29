@@ -1,0 +1,10 @@
+# Runtime and dashboard dependencies plus the test tools, pinned (see requirements.txt).
+#
+#   python -m pip install -r requirements-dev.txt && python -m pip install --no-deps -e .
+-r requirements.txt
+-r requirements-dashboard.txt
+iniconfig==2.3.1
+pluggy==1.7.0
+pygments==2.21.0
+pytest==9.2.0
+pytest-asyncio==1.5.0

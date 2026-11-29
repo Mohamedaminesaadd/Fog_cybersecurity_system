@@ -6,7 +6,7 @@ import json
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 
 from pydantic import ValidationError
 
@@ -87,9 +87,13 @@ class EventRepository:
         until: datetime | None = None,
         source_ip: str | None = None,
         event_type: str | None = None,
+        destination_ip: str | None = None,
+        source: str | None = None,
+        protocol: str | None = None,
     ) -> int:
         """Number of events matching every given filter (all events without filters)."""
-        where, params = _where(since, until, source_ip, event_type)
+        where, params = _where(since, until, source_ip, event_type, destination_ip=destination_ip, source=source,
+                               protocol=protocol)
         async with self._db.reader() as connection:
             row = await (await connection.execute(f"SELECT COUNT(*) FROM events {where}", params)).fetchone()
         return int(row[0])
@@ -101,14 +105,28 @@ class EventRepository:
         until: datetime | None = None,
         source_ip: str | None = None,
         event_type: str | None = None,
+        destination_ip: str | None = None,
+        source: str | None = None,
+        protocol: str | None = None,
         limit: int = 100,
     ) -> list[SecurityEvent]:
         """Events matching every given filter, newest first (by event time)."""
-        where, params = _where(since, until, source_ip, event_type)
+        where, params = _where(since, until, source_ip, event_type, destination_ip=destination_ip, source=source,
+                               protocol=protocol)
         sql = f"SELECT * FROM events {where} ORDER BY timestamp DESC, event_id LIMIT ?"
         async with self._db.reader() as connection:
             rows = await (await connection.execute(sql, (*params, check_limit(limit)))).fetchall()
         return [_event_from_row(row) for row in rows]
+
+    async def timeline(self, *, since: datetime) -> list[tuple[datetime, str, int]]:
+        """Events per hour (event time) and per sensor since ``since``: ``(hour, source, count)``."""
+        sql = (
+            "SELECT substr(timestamp, 1, 13) AS hour, source, COUNT(*) FROM events "
+            "WHERE timestamp >= ? GROUP BY hour, source ORDER BY hour, source"
+        )
+        async with self._db.reader() as connection:
+            rows = await (await connection.execute(sql, (to_db_time(since),))).fetchall()
+        return [(datetime.strptime(row[0], "%Y-%m-%dT%H").replace(tzinfo=UTC), row[1], int(row[2])) for row in rows]
 
     async def delete_older_than(self, cutoff: datetime) -> int:
         """Retention: delete events whose event time is before ``cutoff``. Returns the count."""
@@ -137,22 +155,28 @@ class EventRepository:
 
 
 def _where(
-    since: datetime | None, until: datetime | None, source_ip: str | None, event_type: str | None
+    since: datetime | None,
+    until: datetime | None,
+    source_ip: str | None,
+    event_type: str | None,
+    *,
+    destination_ip: str | None = None,
+    source: str | None = None,
+    protocol: str | None = None,
 ) -> tuple[str, list[object]]:
-    clauses, params = [], []
-    if since is not None:
-        clauses.append("timestamp >= ?")
-        params.append(to_db_time(since))
-    if until is not None:
-        clauses.append("timestamp <= ?")
-        params.append(to_db_time(until))
-    if source_ip is not None:
-        clauses.append("source_ip = ?")
-        params.append(ip_text(source_ip))
-    if event_type is not None:
-        clauses.append("event_type = ?")
-        params.append(event_type)
-    return (f"WHERE {' AND '.join(clauses)}" if clauses else ""), params
+    conditions = [
+        ("timestamp >= ?", to_db_time(since) if since is not None else None),
+        ("timestamp <= ?", to_db_time(until) if until is not None else None),
+        ("source_ip = ?", ip_text(source_ip)),
+        ("destination_ip = ?", ip_text(destination_ip)),
+        ("event_type = ?", event_type),
+        ("source = ?", source),
+        ("protocol = ?", protocol),
+    ]
+    active = [(sql, value) for sql, value in conditions if value is not None]
+    if not active:
+        return "", []
+    return "WHERE " + " AND ".join(sql for sql, _ in active), [value for _, value in active]
 
 
 def _event_from_row(row: sqlite3.Row) -> SecurityEvent:

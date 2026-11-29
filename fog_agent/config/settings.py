@@ -20,6 +20,7 @@ development and tests.
 from __future__ import annotations
 
 import json
+import re
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -138,6 +139,13 @@ class Settings(BaseSettings):
     #: Longest a graceful shutdown may take before remaining work is cancelled.
     shutdown_timeout_seconds: Annotated[float, Field(gt=0, le=300)] = 10.0
 
+    # Browser access (monitoring dashboard) --------------------------------------------
+    #: Web origins allowed to read this node's API from a browser (CORS, GET only),
+    #: e.g. ``http://127.0.0.1:4200``. Empty (default): no browser may read it.
+    api_cors_origins: Annotated[list[str], NoDecode] = [
+    "http://127.0.0.1:4200"
+]
+
     # Detection ------------------------------------------------------------------
     #: Rule thresholds, windows and cooldowns. Override single values with
     #: ``DETECTION__<RULE>__<FIELD>``, e.g. ``DETECTION__REPEATED_CONNECTIONS__THRESHOLD=30``.
@@ -149,7 +157,7 @@ class Settings(BaseSettings):
 
     # Collaborative voting ---------------------------------------------------------
     #: Round timeout, quorum and majority, e.g. ``VOTING__ROUND_TIMEOUT_SECONDS=600``.
-    #: Every node should use the same values (see docs/voting.md).
+    #: Every node should use the same values (see docs/voting_protocol.md).
     voting: VotingConfig = Field(default_factory=VotingConfig)
 
     @field_validator("peer_nodes", mode="before")
@@ -166,6 +174,25 @@ class Settings(BaseSettings):
             except json.JSONDecodeError as exc:
                 raise ValueError(f"PEER_NODES looks like JSON but is invalid: {exc}") from None
         return [PeerNode.parse(item) for item in value.split(",") if item.strip()]
+
+    @field_validator("api_cors_origins", mode="before")
+    @classmethod
+    def _parse_origins(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            value = value.strip()
+            if value.startswith("["):
+                return json.loads(value)
+            return [item.strip() for item in value.split(",") if item.strip()]
+        return value
+
+    @field_validator("api_cors_origins")
+    @classmethod
+    def _check_origins(cls, origins: list[str]) -> list[str]:
+        for origin in origins:
+            # An origin is scheme://host[:port], nothing more; "*" would let any web page read the API.
+            if not re.fullmatch(r"https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?|https?://\[[0-9A-Fa-f:]+\](:[0-9]{1,5})?", origin):
+                raise ValueError(f"API_CORS_ORIGINS: {origin!r} is not an origin like http://127.0.0.1:4200")
+        return _require_unique(origins)
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -194,6 +221,9 @@ class Settings(BaseSettings):
         own_endpoint = (self.node_ip, self.api_port)
         seen_ids: set[str] = set()
         seen_endpoints: set[tuple[IPv4Address | IPv6Address, int]] = set()
+        # Nodes are identified by their source address (communication/auth.py),
+        # so every node needs an address of its own, not just a port of its own.
+        addresses: dict[IPv4Address | IPv6Address, str] = {self.node_ip: self.node_id}
         for peer in self.peer_nodes:
             ensure_private_address(peer.address, f"peer {peer.node_id} address")
             if peer.node_id == self.node_id:
@@ -205,8 +235,14 @@ class Settings(BaseSettings):
                 raise ValueError(f"peer {peer.node_id} points at this node's own API {peer.base_url}")
             if endpoint in seen_endpoints:
                 raise ValueError(f"peer {peer.node_id} reuses another peer's endpoint {peer.base_url}")
+            if peer.address in addresses:
+                raise ValueError(
+                    f"peer {peer.node_id} uses the address {peer.address} of {addresses[peer.address]}: nodes are "
+                    "identified by address, so each needs its own (for local tests: 127.0.0.2, 127.0.0.3, ...)"
+                )
             seen_ids.add(peer.node_id)
             seen_endpoints.add(endpoint)
+            addresses[peer.address] = peer.node_id
         return self
 
     @property

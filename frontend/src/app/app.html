@@ -1,0 +1,10 @@
+<mat-sidenav-container class="shell">
+  <mat-sidenav [mode]="narrow() ? 'over' : 'side'" [opened]="!narrow() || menuOpen()"
+               (closedStart)="menuOpen.set(false)">
+    <app-sidebar (click)="narrow() && menuOpen.set(false)" />
+  </mat-sidenav>
+  <mat-sidenav-content>
+    <app-header [title]="title()" (menu)="menuOpen.set(!menuOpen())" />
+    <main><router-outlet /></main>
+  </mat-sidenav-content>
+</mat-sidenav-container>
