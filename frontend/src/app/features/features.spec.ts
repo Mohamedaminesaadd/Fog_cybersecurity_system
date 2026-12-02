@@ -6,6 +6,7 @@ import { provideRouter } from '@angular/router';
 
 import { parseEventList } from '../core/models/event.model';
 import { MonitoringService, NodeState } from '../core/services/monitoring.service';
+import { NodeDiscoveryService } from '../core/services/node-discovery.service';
 import {
   MonitoringStub, NODES, alertJson, eventJson, failed, hex, offlineState, ok, onlineState, roundJson,
 } from '../../testing/fixtures';
@@ -28,6 +29,7 @@ async function render<T>(component: Type<T>, states: NodeState[], inputs: Record
     providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(),
                 { provide: MonitoringService, useValue: stub }],
   });
+  TestBed.inject(NodeDiscoveryService).nodes.set(NODES); // the synthetic cluster, not the deployed list
   const fixture = TestBed.createComponent(component);
   for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
   await fixture.whenStable();

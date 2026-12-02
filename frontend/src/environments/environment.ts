@@ -10,6 +10,7 @@ export const environment = {
     { id: 'FOG-01', host: '10.8.0.1', port: 8800 },
     { id: 'FOG-02', host: '10.8.0.3', port: 8800 },
     { id: 'FOG-03', host: '10.8.0.4', port: 8800 },
+    { id: 'FOG-04', host: '10.8.0.5', port: 8800 },
   ],
   refreshIntervalSeconds: 15,
   requestTimeoutSeconds: 5,

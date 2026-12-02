@@ -5,11 +5,13 @@ import { TestBed } from '@angular/core/testing';
 import { NodeDiscoveryService, isPrivateAddress, parseNodeList } from './node-discovery.service';
 
 describe('NodeDiscoveryService', () => {
-  it('monitors the three deployed nodes by default', () => {
+  it('monitors the four deployed nodes by default', () => {
     TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
     const nodes = TestBed.inject(NodeDiscoveryService).nodes();
 
-    expect(nodes.map((n) => n.baseUrl)).toEqual(['http://10.8.0.1:8800', 'http://10.8.0.3:8800', 'http://10.8.0.4:8800']);
+    expect(nodes.map((n) => n.baseUrl)).toEqual([
+      'http://10.8.0.1:8800', 'http://10.8.0.3:8800', 'http://10.8.0.4:8800', 'http://10.8.0.5:8800',
+    ]);
   });
 
   it('only accepts private IP addresses (plain HTTP inside WireGuard, addressed by IP)', () => {
@@ -58,7 +60,7 @@ describe('NodeDiscoveryService', () => {
       http.expectOne('fogshield.config.json').flush('missing', { status: 404, statusText: 'Not Found' });
       await loading;
 
-      expect(service.nodes()).toHaveLength(3);
+      expect(service.nodes()).toHaveLength(4);
       expect(service.configError()).toBeNull();
     });
 
@@ -67,7 +69,7 @@ describe('NodeDiscoveryService', () => {
       http.expectOne('fogshield.config.json').flush({ nodes: [{ id: 'X', host: '203.0.113.5', port: 8800 }] });
       await loading;
 
-      expect(service.nodes()).toHaveLength(3);
+      expect(service.nodes()).toHaveLength(4);
       expect(service.configError()).toContain('private IP');
     });
   });

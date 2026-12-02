@@ -5,8 +5,9 @@ import { vi } from 'vitest';
 
 import { readOnlyInterceptor } from '../interceptors/read-only.interceptor';
 import { MonitoringService, isOnline } from './monitoring.service';
+import { NodeDiscoveryService } from './node-discovery.service';
 import {
-  alertsJson, healthJson, nodesJson, statusJson, timelineJson,
+  NODES, alertsJson, healthJson, nodesJson, statusJson, timelineJson,
 } from '../../../testing/fixtures';
 
 const BASE: Record<string, string> = { 'FOG-01': 'http://10.8.0.1:8800', 'FOG-02': 'http://10.8.0.3:8800',
@@ -23,6 +24,7 @@ describe('MonitoringService (polling each node independently)', () => {
       providers: [provideHttpClient(withInterceptors([readOnlyInterceptor])), provideHttpClientTesting()],
     });
     http = TestBed.inject(HttpTestingController);
+    TestBed.inject(NodeDiscoveryService).nodes.set(NODES); // the synthetic cluster, not the deployed list
     monitoring = TestBed.inject(MonitoringService);
   });
 
